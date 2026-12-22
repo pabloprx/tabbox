@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tabbox</title>
+<meta name="description" content="SSH into a browser tab.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231b2a41'/><path d='M4 5l3 3-3 3M8.5 11H12' stroke='%23ffd27d' stroke-width='1.6' fill='none'/></svg>">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<main>
+  <h1><a href="/">tabbox</a></h1>
+
+  <section id="start" hidden>
+    <p class="lead">SSH into a browser tab.</p>
+    <form id="form">
+      <label for="gh">Your GitHub username</label>
+      <input id="gh" name="gh" autocomplete="username" autocapitalize="off" spellcheck="false" required pattern="[A-Za-z0-9\-]{1,39}">
+      <p class="hint">Your public SSH keys on GitHub get access.</p>
+      <div class="row">
+        <button class="primary" value="here">Use this computer</button>
+        <button value="link">Copy link for another computer</button>
+      </div>
+      <p id="formError" class="bad" role="alert"></p>
+    </form>
+    <div id="mine" hidden>
+      <h2>Your boxes</h2>
+      <ul id="list"></ul>
+    </div>
+    <div id="client">
+      <h2>On the computer you type from, once</h2>
+      <button class="copy" id="setupCmd"></button>
+    </div>
+  </section>
+
+  <section id="consent" hidden>
+    <p class="lead"><b id="who"></b> wants to use this computer</p>
+    <ul class="facts">
+      <li>They get a Linux machine inside this tab: <span id="size"></span>.</li>
+      <li>They cannot see your files, your other tabs or your network.</li>
+      <li>It stops when you close the tab.</li>
+    </ul>
+    <button class="primary" id="share">Share this computer</button>
+  </section>
+
+  <section id="running" hidden>
+    <p class="lead" id="state" role="status"></p>
+    <button class="copy" id="sshCmd" hidden></button>
+    <dl id="facts" hidden>
+      <dt>Access</dt><dd id="access"></dd>
+      <dt>Connections</dt><dd id="sessions">0</dd>
+      <dt>Size</dt><dd id="size2"></dd>
+      <dt>Host key</dt><dd id="hostkey"></dd>
+    </dl>
+    <p id="note" class="hint"></p>
+    <button id="stop">Stop</button>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
