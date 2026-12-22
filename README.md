@@ -6,7 +6,7 @@ Open a page on any computer with a desktop browser. That tab becomes a small Lin
 anywhere. Nothing is installed on the computer that runs it: no Docker, no VM, no open port.
 
 ```sh
-curl -fsSL https://tab.21minds.dev/setup | sh    # once, on the computer you type from (Node 22+)
+curl -fsSL https://your-site/setup | sh          # once, on the computer you type from (Node 22+)
 ssh pabloprx-x7k2m9qh4d.tab                      # the name is on the page
 ```
 
@@ -15,10 +15,11 @@ ssh pabloprx-x7k2m9qh4d.tab                      # the name is on the page
 ## Borrow a computer
 
 1. Type your GitHub username and press **Copy link for another computer**.
-2. Send the link. The other person opens it and presses **Share this computer**.
+2. Send the link. The other person opens it and presses **Share this tab**.
 3. `ssh` in with the key you have on GitHub. It ends when they close the tab.
 
-Add `&cpus=8&mem=4096` to the link for another size (default: 4 CPUs, 2 GB; two cores always stay free).
+Add `&cpus=8&mem=4096` to the link for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
+stay free). One link is one tab. For more machines, copy more links: they can go to one computer or to several.
 
 ## How it works
 
@@ -32,6 +33,16 @@ ssh ── ProxyCommand (Node, 35 lines) ──wss──► Durable Object ◄�
 - Only the SSH keys of the GitHub user in the link get in. Passwords are off.
 - The first tab that uses a name owns it. Another computer cannot take it.
 
+## Who can see what
+
+- **The person who lends the tab is safe from you:** you get a Linux machine inside the browser's sandbox. It has no
+  access to their files, tabs or local network, and its traffic leaves from the Worker, not from their address.
+- **You are not safe from them:** the machine runs in their browser, so they can read its memory and disk. SSH protects
+  the way there, not the box itself. No passwords, keys or private data in a borrowed tab.
+- The setup never forwards your SSH agent to a box.
+- A link that was changed (another size, another proxy) asks for permission again. A name never moves to another GitHub user.
+- Whoever has a link first can take its place. Send it only to the person you mean.
+
 ## Run your own
 
 ```sh
@@ -40,6 +51,16 @@ curl -fsSLo public/alpine.erofs https://github.com/pithings/unkernel/releases/do
 npm run dev                                   # http://localhost:8790, no account
 npx wrangler login && npm run deploy          # your Cloudflare account
 ```
+
+**Set a key before you put it on the internet.** Without one, anybody can share tabs through your Worker and use its
+network proxy (ports 80, 443 and 9418). With one, only the links you make work:
+
+```sh
+npx wrangler secret put ACCESS_KEY            # 16 to 64 characters, a-z and 0-9
+```
+
+Then open `https://your-site/#key=<the key>` once in your browser. The key goes into your links, so change it if you want
+old links to stop working. There is also a limit per IP address: 120 connections and 3,000 requests a minute.
 
 `npm run dev` is the whole service in one process, so it also runs on your own server. Put HTTPS in front of it:
 browsers give a page the memory it needs only on HTTPS or localhost.
@@ -52,9 +73,8 @@ browsers give a page the memory it needs only on HTTPS or localhost.
   Good for shells, scripts, small servers, tests and agents. Not for big builds.
 - The computer must stay awake and the tab open. The page keeps the screen on while it is visible, and stops at 20% battery.
 - The default network goes out through the Worker: ports 80, 443 and 9418 (git). It cannot reach sites that are behind
-  Cloudflare, and **registry.npmjs.org is one**. Add `&wisp=wss://...` to the link to use another
+  Cloudflare. npm works, because the box uses a registry route in the Worker (read only: no `npm publish`). Add `&wisp=wss://...` to the link to use another
   [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) proxy.
-- Do not put secrets in a borrowed box: the owner of that computer can read its memory and disk.
 
 ## Numbers
 
@@ -75,6 +95,8 @@ Compute, same server. "Small" is the setup a Durable Object can run (no JIT, 1 C
 | gzip 8 MB | not measured | 1.8 s | 5.6 s |
 | Shell loop, 200,000 turns (native: bash, others: ash) | 0.35 s | 5.5 s | 16 s |
 | Python loop, 3 million turns (in the real tab) | 0.07 s | 3.5 s | not measured |
+
+Two tabs on one computer ran two shell loops in 6.1 s; one loop alone took 5.9 s.
 
 That is why the Durable Object is the meeting point here and not the computer. If a 64-100 MB machine with no tab open
 is what you need, see [computerplease](https://github.com/southpolesteve/computerplease) and

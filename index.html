@@ -17,7 +17,7 @@
     <form id="form">
       <label for="gh">Your GitHub username</label>
       <input id="gh" name="gh" autocomplete="username" autocapitalize="off" spellcheck="false" required pattern="[A-Za-z0-9\-]{1,39}">
-      <p class="hint">Your public SSH keys on GitHub get access.</p>
+      <p class="hint">Your public SSH keys on GitHub get access. The owner of the other computer can read what you put in the tab.</p>
       <div class="row">
         <button class="primary" value="here">Use this computer</button>
         <button value="link">Copy link for another computer</button>
@@ -35,13 +35,18 @@
   </section>
 
   <section id="consent" hidden>
-    <p class="lead"><b id="who"></b> wants to use this computer</p>
+    <p class="lead"><b id="who"></b> wants to use this tab privately</p>
     <ul class="facts">
-      <li>They get a Linux machine inside this tab: <span id="size"></span>.</li>
+      <li>They get a Linux machine inside this tab. It uses the power of this computer: up to <span id="size"></span>.</li>
       <li>They cannot see your files, your other tabs or your network.</li>
       <li>It stops when you close the tab.</li>
     </ul>
-    <button class="primary" id="share">Share this computer</button>
+    <button class="primary" id="share">Share this tab</button>
+  </section>
+
+  <section id="private" hidden>
+    <p class="lead">This site is private</p>
+    <p class="hint">Open the link you got, or <a href="https://github.com/pabloprx/tabbox">run your own</a>.</p>
   </section>
 
   <section id="running" hidden>

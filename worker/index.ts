@@ -3,7 +3,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { wisp } from "./wisp.ts";
 
-interface Env { ASSETS: Fetcher; BOX: DurableObjectNamespace<Box> }
+interface Env {
+  ASSETS: Fetcher;
+  BOX: DurableObjectNamespace<Box>;
+  SOCKETS: RateLimit;
+  REQUESTS: RateLimit;
+  /** Optional secret. Set: only people with it (it travels in the links) can share a tab or use the network proxy. */
+  ACCESS_KEY?: string;
+}
 
 // Tab <-> relay frames: [client id u32 LE][type u8][payload]. Client <-> relay: raw SSH bytes.
 const OPEN = 0, DATA = 1, CLOSE = 2;
@@ -85,21 +92,27 @@ export class Box extends DurableObject<Env> {
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
 }
 
-/** `curl .../setup | sh`: the SSH client side. Adds one Host block, once. */
+/** `curl .../setup | sh`: the SSH client side. Adds one Include line, once. */
 const setup = (origin: string) => `set -e
 command -v node >/dev/null || { echo "tabbox needs Node 22 or later"; exit 1; }
 node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' || { echo "tabbox needs Node 22 or later"; exit 1; }
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 curl -fsSL ${origin}/tab-ssh.mjs -o ~/.ssh/tab-ssh.mjs
-touch ~/.ssh/config && chmod 600 ~/.ssh/config
-grep -q '^Host \\*\\.tab$' ~/.ssh/config || cat >> ~/.ssh/config <<'EOF'
-
+cat > ~/.ssh/tabbox.conf <<'EOF'
 Host *.tab
   User root
   ProxyCommand node ~/.ssh/tab-ssh.mjs %h
   StrictHostKeyChecking accept-new
+  ForwardAgent no
+  ForwardX11 no
   ServerAliveInterval 30
 EOF
+touch ~/.ssh/config && chmod 600 ~/.ssh/config
+# First, because ssh keeps the first value it finds: a "Host *" with ForwardAgent must not win for a borrowed computer.
+if ! grep -q '^Include tabbox.conf$' ~/.ssh/config; then
+  old=$(cat ~/.ssh/config)
+  printf 'Include tabbox.conf\\n\\n%s\\n' "$old" > ~/.ssh/config
+fi
 echo "Ready: ssh <name>.tab"
 `;
 
@@ -110,17 +123,24 @@ export default {
     const sameOrigin = req.headers.get("Origin") === url.origin;
     const upgrade = req.headers.get("Upgrade") === "websocket";
 
+    const allowed = (key?: string) => !env.ACCESS_KEY || key === env.ACCESS_KEY;
+    const ip = req.headers.get("cf-connecting-ip") ?? "local";
+    if (!(await (upgrade ? env.SOCKETS : env.REQUESTS).limit({ key: ip })).success) return text("Too many requests", 429);
+
+    const access = url.pathname.match(/^\/access\/([a-z0-9]*)$/);
+    if (access) return text("", allowed(access[1]) ? 200 : 403);
     const box = url.pathname.match(/^\/box\/([a-z0-9-]{8,48})(?:\/(host|ssh))?$/);
     if (box) {
       const stub = env.BOX.getByName(box[1]);
       if (!box[2]) return Response.json({ online: await stub.online() }, { headers: { "cache-control": "no-store" } });
       if (!upgrade) return text("WebSocket only", 426);
-      if (box[2] === "host" && !sameOrigin) return text("Forbidden origin", 403);
+      if (box[2] === "host" && !(sameOrigin && allowed(req.headers.get("sec-websocket-protocol")?.split(",")[2]?.trim()))) return text("Forbidden", 403);
       return stub.fetch(req);
     }
-    if (url.pathname === "/wisp/") {
+    const proxy = url.pathname.match(/^\/wisp\/(?:([a-z0-9]+)\/)?$/);
+    if (proxy) {
       if (!upgrade) return text("WebSocket only", 426);
-      if (!sameOrigin) return text("Forbidden origin", 403);
+      if (!sameOrigin || !allowed(proxy[1])) return text("Forbidden", 403);
       const [client, server] = Object.values(new WebSocketPair());
       server.accept();
       wisp(server);
@@ -130,6 +150,14 @@ export default {
     if (gh) {
       const r = await fetch(`https://github.com/${gh[1]}.keys`, { cf: { cacheTtl: 60 } });
       return text(r.ok ? await r.text() : "", r.ok ? 200 : 404);
+    }
+    // The guest's npm registry (http://npm.tabbox): a Worker socket cannot reach the real one, fetch() can. Read only.
+    if (url.pathname.startsWith("/npm/")) {
+      if (req.method !== "GET" && req.method !== "HEAD") return text("Read only", 405);
+      const r = await fetch(`https://registry.npmjs.org${url.pathname.slice(4)}${url.search}`, { method: req.method, headers: { accept: req.headers.get("accept") ?? "*/*" } });
+      const type = r.headers.get("content-type") ?? "application/octet-stream";
+      const body = type.includes("json") ? (await r.text()).replaceAll("https://registry.npmjs.org/", "http://npm.tabbox/") : r.body;
+      return new Response(body, { status: r.status, headers: { "content-type": type } });
     }
     if (url.pathname === "/setup") return text(setup(url.origin));
     if (url.pathname === "/tab-ssh.mjs") {

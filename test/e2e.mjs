@@ -11,12 +11,14 @@ import { chromium } from "playwright-core";
 const run = promisify(execFile);
 const dir = mkdtempSync(join(tmpdir(), "tabbox-"));
 const BASE = process.env.BASE ?? "http://localhost:8790";
+// The site's ACCESS_KEY. Local runs always use one, so the lock is tested too.
+const KEY = process.env.KEY ?? randomBytes(12).toString("hex");
 const children = [];
 const cleanup = () => children.forEach((c) => { try { process.kill(-c.pid); } catch {} });
 process.on("exit", cleanup);
 
 if (!process.env.BASE) {
-  children.push(spawn("npx", ["wrangler", "dev", "--port", "8790"], { detached: true, stdio: ["ignore", "ignore", "inherit"] }));
+  children.push(spawn("npx", ["wrangler", "dev", "--port", "8790", "--var", `ACCESS_KEY:${KEY}`], { detached: true, stdio: ["ignore", "ignore", "inherit"] }));
   for (let i = 0; !(await fetch(BASE).then((r) => r.ok, () => false)); i++) { assert(i < 60, "wrangler dev did not start"); await new Promise((r) => setTimeout(r, 500)); }
 }
 for (const k of ["good", "bad"]) execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, k)]);
@@ -26,17 +28,20 @@ writeFileSync(join(dir, "tab-ssh.mjs"), await (await fetch(`${BASE}/tab-ssh.mjs`
 const name = `e2e-${randomBytes(6).toString("hex")}`;
 const opts = (key = "good") => ["-F", "none", "-i", join(dir, key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", `UserKnownHostsFile=${dir}/kh`,
   "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", `ProxyCommand=node ${dir}/tab-ssh.mjs %h`];
-const ssh = async (cmd, key) => (await run("ssh", [...opts(key), `root@${name}.tab`, cmd], { maxBuffer: 1 << 26 })).stdout.trim();
+const link = (n, gh = "tester", more = "") => `${BASE}/#name=${n}&gh=${gh}&key=${KEY}${more}`;
+const ssh = async (cmd, key, to = name) => (await run("ssh", [...opts(key), `root@${to}.tab`, cmd], { maxBuffer: 1 << 26 })).stdout.trim();
 const step = async (label, f) => { const t = performance.now(); const r = await f(); console.log(`ok ${label}: ${Math.round(performance.now() - t)} ms${r ? `  ${r}` : ""}`); return r; };
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome" });
-const page = await (await browser.newContext()).newPage();
+const context = await browser.newContext();
+const page = await context.newPage();
 page.on("pageerror", (e) => console.log("page error:", e.message));
-await page.route("**/keys/*", (r) => r.fulfill({ contentType: "text/plain", body: `${pub}\ncommand="evil" ${pub}\n` }));
-const open = async () => { await page.waitForFunction(() => /shared|not |Could|cannot|stopped/i.test(document.getElementById("state").textContent), null, { timeout: 120_000 }); assert.equal(await page.textContent("#state"), "This computer is shared", await page.textContent("#note")); };
+await context.route("**/keys/*", (r) => r.fulfill({ contentType: "text/plain", body: `${pub}\ncommand="evil" ${pub}\n` }));
+const open = async (p = page) => { await p.waitForFunction(() => /shared|not |Could|cannot|stopped/i.test(document.getElementById("state").textContent), null, { timeout: 120_000 }); assert.equal(await p.textContent("#state"), "This tab is shared", await p.textContent("#note")); };
 
 try {
-  await page.goto(`${BASE}/#name=${name}&gh=tester`);
+  await page.goto(link(name));
+  await page.waitForSelector("#share:visible");
   assert.equal((await (await fetch(`${BASE}/box/${name}`)).json()).online, false);
   assert(await page.isVisible("#share"), "a stranger's link must ask first");
   await step("first start (download, boot, install sshd)", async () => { await page.click("#share"); await open(); return page.textContent("#hostkey"); });
@@ -65,10 +70,45 @@ try {
   await step("another computer cannot take the name", async () => {
     const other = await (await browser.newContext()).newPage();
     await other.goto(BASE);
-    const code = await other.evaluate((n) => new Promise((r) => { const w = new WebSocket(`${location.origin.replace(/^http/, "ws")}/box/${n}/host`, ["tabbox", "x".repeat(32)]); w.onclose = (e) => r(e.code); }), name);
+    const code = await other.evaluate(([n, k]) => new Promise((r) => { const w = new WebSocket(`${location.origin.replace(/^http/, "ws")}/box/${n}/host`, ["tabbox", "x".repeat(32), k]); w.onclose = (e) => r(e.code); }), [name, KEY]);
     assert.equal(code, 4403);
     await other.close();
     assert.equal(await ssh("echo still"), "still");
+  });
+  await step("without the site key: no page, no sharing, no proxy", async () => {
+    const other = await (await browser.newContext()).newPage();
+    await other.goto(BASE);
+    await other.waitForSelector("#private:visible");
+    await other.goto("about:blank");
+    await other.goto(`${BASE}/#name=stranger-12345&gh=tester`);
+    await other.waitForFunction(() => /not valid/.test(document.getElementById("state").textContent));
+    const opened = await other.evaluate(() => Promise.all(["/wisp/", "/wisp/wrongkey/", "/box/stranger-12345/host"].map((p) => new Promise((r) => {
+      const w = new WebSocket(location.origin.replace(/^http/, "ws") + p, ["tabbox", "x".repeat(32)]); w.onopen = () => r(true); w.onerror = () => r(false); }))));
+    assert.deepEqual(opened, [false, false, false]);
+    await other.close();
+  });
+  await step("same name for another GitHub user: refused; another size: asks again", async () => {
+    const other = await context.newPage();
+    await other.goto(link(name, "mallory"));
+    await other.waitForFunction(() => /belongs to @tester/.test(document.getElementById("note").textContent));
+    await other.goto("about:blank");
+    await other.goto(link(name, "tester", "&mem=4096"));
+    await other.waitForSelector("#share:visible");
+    await other.close();
+    assert.equal(await ssh("echo still"), "still");
+  });
+  await step("npm: add a package and run it", () => ssh("apk add -q nodejs npm && mkdir -p /root/app && cd /root/app && npm init -y >/dev/null && npm install --no-fund --no-audit express >/dev/null && node -e 'console.log(\"express\", require(\"express/package.json\").version)'"));
+  await step("a second tab on the same computer, both work at once", async () => {
+    const two = `${name}-2`, other = await context.newPage();
+    await other.goto(link(two));
+    await other.click("#share");
+    await open(other);
+    const work = "i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; hostname";
+    const time = async (f) => { const t = performance.now(); await f(); return ((performance.now() - t) / 1000).toFixed(1); };
+    const one = await time(() => ssh(work));
+    const both = await time(async () => assert.deepEqual(await Promise.all([ssh(work), ssh(work, "good", two)]), [name, two]));
+    await other.close();
+    return `one job ${one} s, two jobs in two tabs ${both} s`;
   });
   await ssh("echo kept > /root/kept; sync");
   await step("reload: starts alone, same host key, same files", async () => { await page.reload(); await open(); assert.equal(await ssh("cat /root/kept"), "kept"); });

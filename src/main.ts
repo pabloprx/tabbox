@@ -2,19 +2,24 @@
 import { checkSupport, createKernel, type GuestSocket, type KernelHandle } from "unkernel";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const show = (id: string) => { for (const s of ["start", "consent", "running"]) $(s).hidden = s !== id; };
+const show = (id: string) => { for (const s of ["start", "consent", "running", "private"]) $(s).hidden = s !== id; };
 const store = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} },
 };
 const random = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => "abcdefghijkmnpqrstuvwxyz23456789"[b & 31]).join("");
+const validKey = (k: string | null) => (k && /^[a-z0-9]{16,64}$/.test(k) ? k : "");
 const wsOrigin = location.origin.replace(/^http/, "ws");
 
 const args = new URLSearchParams(location.hash.slice(1));
+// A site with an ACCESS_KEY: the key comes in the link. The owner opens /#key=... once and it stays in this browser.
+const key = validKey(args.get("key")) || validKey(store.get("key"));
 const cores = navigator.hardwareConcurrency || 2;
 // Leave two cores for the owner of the computer.
 const cpus = Math.max(1, Math.min(8, Number(args.get("cpus")) || 4, Math.max(1, cores - 2)));
-const memoryMiB = Math.max(256, Math.min(8192, Number(args.get("mem")) || 2048));
+// At most half of the computer's memory.
+const half = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) * 512;
+const memoryMiB = Math.max(256, Math.min(8192, half, Number(args.get("mem")) || 2048));
 const size = `${cpus} CPU${cpus > 1 ? "s" : ""}, ${memoryMiB >= 1024 ? `${+(memoryMiB / 1024).toFixed(1)} GB` : `${memoryMiB} MB`} of memory`;
 
 for (const id of ["setupCmd", "sshCmd"]) copyButton($(id));
@@ -28,7 +33,7 @@ function copyButton(b: HTMLElement) {
 
 // --- Start screen -----------------------------------------------------------------------------------------------
 const boxes = (): string[] => { try { return JSON.parse(store.get("boxes") ?? "[]"); } catch { return []; } };
-const link = (name: string, gh: string) => `${location.origin}/#${new URLSearchParams({ name, gh })}`;
+const link = (name: string, gh: string) => `${location.origin}/#${new URLSearchParams({ name, gh, ...(key && { key }) })}`;
 
 function start() {
   show("start");
@@ -83,6 +88,12 @@ async function keysOf(gh: string): Promise<string[]> {
   return keys;
 }
 
+function wispUrl() {
+  const other = args.get("wisp");
+  if (other && !other.startsWith("wss://")) throw new Error("The wisp address must start with wss://");
+  return other ?? `${wsOrigin}/wisp/${key && `${key}/`}`;
+}
+
 // --- The box ----------------------------------------------------------------------------------------------------
 const say = (s: string, note = "") => { $("state").textContent = s; $("note").textContent = note; };
 let vm: KernelHandle | null = null;
@@ -106,6 +117,8 @@ const SSHD = `set -e
 [ -x /usr/sbin/sshd ] || apk add -q openssh-server openssh-sftp-server
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p -m 700 /root/.ssh /run/sshd /var/empty
+grep -q '/community$' /etc/apk/repositories || sed -n 's|/main$|/community|p' /etc/apk/repositories >> /etc/apk/repositories
+grep -qs '^registry=' /root/.npmrc || echo 'registry=http://npm.tabbox/' >> /root/.npmrc
 umask 077; cat > /root/.ssh/authorized_keys
 sed -i 's/^root:[!*]*:/root:*:/' /etc/shadow
 hostname "$1"
@@ -116,6 +129,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2`;
 
 async function run(name: string, gh: string) {
   show("running");
+  store.set(`ok:${name}`, location.hash);
   $("stop").onclick = () => stop("Stopped");
   try {
     const support = await checkSupport();
@@ -135,7 +149,7 @@ async function run(name: string, gh: string) {
       memoryFallbackMiB: [1024, 512, 256],
       cpus,
       disks: [{ kind: "data", template: "bundled", mode: "persistent", name }],
-      net: { kind: "net", backend: { kind: "wisp", servers: [args.get("wisp") ?? `${wsOrigin}/wisp/`] } },
+      net: { kind: "net", backend: { kind: "wisp", servers: [wispUrl()], routes: { "npm.tabbox": `${location.origin}/npm` } } },
     } as Parameters<typeof createKernel>[0]);
     if (stopped) return void k.stop();
     vm = k;
@@ -161,7 +175,7 @@ let relay: WebSocket | null = null;
 function connectRelay(name: string) {
   let secret = store.get(`secret:${name}`);
   if (!secret) store.set(`secret:${name}`, (secret = random(32)));
-  const ws = (relay = new WebSocket(`${wsOrigin}/box/${name}/host`, ["tabbox", secret]));
+  const ws = (relay = new WebSocket(`${wsOrigin}/box/${name}/host`, ["tabbox", secret, ...(key ? [key] : [])]));
   ws.binaryType = "arraybuffer";
   const clients = new Map<number, (b: Uint8Array | null) => void>();
   const count = () => { $("sessions").textContent = String(clients.size); document.title = clients.size ? `(${clients.size}) ${name}` : name; };
@@ -175,7 +189,7 @@ function connectRelay(name: string) {
   };
   const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
 
-  ws.onopen = () => { $("facts").hidden = $("sshCmd").hidden = false; say("This computer is shared", "Keep this tab open."); count(); };
+  ws.onopen = () => { $("facts").hidden = $("sshCmd").hidden = false; say("This tab is shared", "Keep it open."); count(); };
   ws.onmessage = (e) => {
     if (typeof e.data === "string") return;
     const v = new DataView(e.data as ArrayBuffer), id = v.getUint32(0, true), type = v.getUint8(4);
@@ -240,13 +254,27 @@ addEventListener("hashchange", () => location.reload());
 addEventListener("popstate", () => location.reload());
 
 const name = args.get("name"), gh = args.get("gh");
-if (name && gh && /^[a-z0-9][a-z0-9-]{7,47}$/.test(name) && /^[A-Za-z0-9-]{1,39}$/.test(gh)) {
-  // The owner of the link started it here before, or it is someone else's request: ask then.
-  if (store.get(`secret:${name}`)) run(name, gh);
-  else {
-    show("consent");
-    $("who").textContent = `@${gh}`;
-    $("size").textContent = size;
-    $("share").onclick = () => run(name, gh);
-  }
-} else start();
+if (name && gh && /^[a-z0-9][a-z0-9-]{7,47}$/.test(name) && /^[A-Za-z0-9-]{1,39}$/.test(gh)) open(name, gh);
+else home();
+
+function access() { return fetch(`/access/${key}`).then((r) => r.ok, () => false); }
+
+async function open(name: string, gh: string) {
+  const before = store.get(`ok:${name}`);
+  const owner = before && new URLSearchParams(before.slice(1)).get("gh");
+  // A name keeps its disk, so it stays with the person it was shared with.
+  if (owner && owner.toLowerCase() !== gh.toLowerCase()) { show("running"); return stop("This link is not valid", `This name belongs to @${owner}.`); }
+  if (!(await access())) { show("running"); return stop("This link is not valid", "Ask for a new one."); }
+  // Only the exact link that was accepted here starts alone. Another size or proxy asks again.
+  if (before === location.hash) return run(name, gh);
+  show("consent");
+  $("who").textContent = `@${gh}`;
+  $("size").textContent = size;
+  $("share").onclick = () => run(name, gh);
+}
+
+async function home() {
+  if (args.get("key") && key) { store.set("key", key); history.replaceState(null, "", "/"); }
+  if (await access()) start();
+  else show("private");
+}

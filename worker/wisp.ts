@@ -1,6 +1,6 @@
 // Wisp v1 proxy: carries the guest's outbound TCP. Packet: [type u8][stream id u32 LE][payload].
 // https://github.com/MercuryWorkshop/wisp-protocol
-// A Worker socket cannot reach hosts behind Cloudflare (registry.npmjs.org is one): use another proxy for those (#wisp=).
+// A Worker socket cannot reach hosts behind Cloudflare (registry.npmjs.org is one): use another proxy for those (#wisp=). npm has its own route in index.ts.
 import { connect } from "cloudflare:sockets";
 
 const CONNECT = 1, DATA = 2, CONTINUE = 3, CLOSE = 4;
