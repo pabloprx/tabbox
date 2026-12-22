@@ -14,28 +14,16 @@
 
   <section id="start" hidden>
     <p class="lead">SSH into a browser tab.</p>
-    <form id="form">
-      <label for="gh">Your GitHub username</label>
-      <input id="gh" name="gh" autocomplete="username" autocapitalize="off" spellcheck="false" required pattern="[A-Za-z0-9\-]{1,39}">
-      <p class="hint">Your public SSH keys on GitHub get access. The owner of the other computer can read what you put in the tab.</p>
-      <div class="row">
-        <button class="primary" value="here">Use this computer</button>
-        <button value="link">Copy link for another computer</button>
-      </div>
-      <p id="formError" class="bad" role="alert"></p>
-    </form>
-    <div id="mine" hidden>
-      <h2>Your boxes</h2>
-      <ul id="list"></ul>
-    </div>
-    <div id="client">
-      <h2>On the computer you type from, once</h2>
-      <button class="copy" id="setupCmd"></button>
-    </div>
+    <button class="primary" id="here">Use this computer</button>
+    <h2>On the computer you type from, once</h2>
+    <button class="copy" id="setupCmd"></button>
+    <h2>Link for another computer</h2>
+    <button class="copy" id="newCmd">tabbox new</button>
+    <p class="hint">The owner of that computer can read what you put in the tab.</p>
   </section>
 
   <section id="consent" hidden>
-    <p class="lead"><b id="who"></b> wants to use this tab privately</p>
+    <p class="lead">The person who sent you this link wants to use this tab privately</p>
     <ul class="facts">
       <li>They get a Linux machine inside this tab. It uses the power of this computer: up to <span id="size"></span>.</li>
       <li>They cannot see your files, your other tabs or your network.</li>
@@ -51,9 +39,12 @@
 
   <section id="running" hidden>
     <p class="lead" id="state" role="status"></p>
+    <div id="add" hidden>
+      <p class="hint">Run this on your computer to get in. It works once.</p>
+      <button class="copy" id="addCmd"></button>
+    </div>
     <button class="copy" id="sshCmd" hidden></button>
     <dl id="facts" hidden>
-      <dt>Access</dt><dd id="access"></dd>
       <dt>Connections</dt><dd id="sessions">0</dd>
       <dt>Size</dt><dd id="size2"></dd>
       <dt>Host key</dt><dd id="hostkey"></dd>

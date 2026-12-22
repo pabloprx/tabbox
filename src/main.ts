@@ -22,7 +22,7 @@ const half = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) * 512;
 const memoryMiB = Math.max(256, Math.min(8192, half, Number(args.get("mem")) || 2048));
 const size = `${cpus} CPU${cpus > 1 ? "s" : ""}, ${memoryMiB >= 1024 ? `${+(memoryMiB / 1024).toFixed(1)} GB` : `${memoryMiB} MB`} of memory`;
 
-for (const id of ["setupCmd", "sshCmd"]) copyButton($(id));
+for (const id of ["setupCmd", "newCmd", "addCmd", "sshCmd"]) copyButton($(id));
 function copyButton(b: HTMLElement) {
   b.onclick = async () => {
     await navigator.clipboard.writeText(b.dataset.text ?? b.textContent ?? "").catch(() => {});
@@ -32,61 +32,19 @@ function copyButton(b: HTMLElement) {
 }
 
 // --- Start screen -----------------------------------------------------------------------------------------------
-const boxes = (): string[] => { try { return JSON.parse(store.get("boxes") ?? "[]"); } catch { return []; } };
-const link = (name: string, gh: string) => `${location.origin}/#${new URLSearchParams({ name, gh, ...(key && { key }) })}`;
-
 function start() {
   show("start");
   $("setupCmd").textContent = `curl -fsSL ${location.origin}/setup | sh`;
-  $<HTMLInputElement>("gh").value = store.get("gh") ?? "";
-  $<HTMLFormElement>("form").onsubmit = async (e) => {
-    e.preventDefault();
-    const gh = $<HTMLInputElement>("gh").value.trim();
-    const how = ((e as SubmitEvent).submitter as HTMLButtonElement | null)?.value;
-    $("formError").textContent = "";
-    try { await keysOf(gh); } catch (err) { $("formError").textContent = (err as Error).message; return; }
-    store.set("gh", gh);
-    const name = `${gh.toLowerCase()}-${random(10)}`.replace(/^-+/, "").slice(-48);
-    store.set("boxes", JSON.stringify([name, ...boxes()].slice(0, 50)));
-    if (how === "link") {
-      await navigator.clipboard.writeText(link(name, gh)).catch(() => prompt("Link", link(name, gh)));
-      const b = (e as SubmitEvent).submitter!;
-      const t = b.textContent;
-      b.textContent = "Link copied";
-      setTimeout(() => (b.textContent = t), 1500);
-      return list();
-    }
-    history.pushState(null, "", link(name, gh));
-    run(name, gh);
+  // No SSH key in the link: the tab shows a code, and the computer that has it gets in (see addKey).
+  $("here").onclick = () => {
+    const name = `tab-${random(10)}`;
+    history.pushState(null, "", `/#${new URLSearchParams({ name, ...(key && { key }) })}`);
+    run(name, "");
   };
-  list();
-  setInterval(() => { if (!document.hidden && !$("start").hidden) list(); }, 5000);
 }
 
-async function list() {
-  const names = boxes();
-  $("mine").hidden = !names.length;
-  const on = await Promise.all(names.slice(0, 20).map((n) => fetch(`/box/${n}`).then((r) => r.json()).then((r) => !!r.online, () => false)));
-  $("list").replaceChildren(...names.slice(0, 20).map((n, i) => {
-    const li = document.createElement("li"), b = document.createElement("button");
-    li.className = on[i] ? "" : "off";
-    b.className = "copy";
-    b.textContent = `ssh ${n}.tab`;
-    b.dataset.text = b.textContent;
-    copyButton(b);
-    li.append(b);
-    return li;
-  }));
-}
-
-/** The user's public keys, one per line. Only plain key lines pass: no options, no commands. */
-async function keysOf(gh: string): Promise<string[]> {
-  const r = await fetch(`/keys/${encodeURIComponent(gh)}`);
-  if (!r.ok) throw new Error(`GitHub has no user ${gh}`);
-  const keys = (await r.text()).split("\n").filter((l) => /^(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/=]+$/.test(l.trim()));
-  if (!keys.length) throw new Error(`${gh} has no public SSH key on GitHub`);
-  return keys;
-}
+/** An ed25519 public key, the only kind that gets in. In links "+" and "/" are "-" and "_". */
+const validPub = (s: string) => /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(s);
 
 function wispUrl() {
   const other = args.get("wisp");
@@ -101,7 +59,7 @@ let stopped = false;
 
 async function stop(why: string, note = "") {
   stopped = true;
-  $("facts").hidden = $("sshCmd").hidden = $("stop").hidden = true;
+  $("facts").hidden = $("sshCmd").hidden = $("add").hidden = $("stop").hidden = true;
   relay?.close();
   say(why, note);
   document.title = "tabbox";
@@ -112,29 +70,30 @@ async function stop(why: string, note = "") {
   await k.stop().catch(() => {});
 }
 
-// Runs as root in the guest. Keys come in on stdin. The host key stays on this browser's disk, so it is stable.
+// Runs as root in the guest. The key of the link comes in on stdin; without one, the keys added by code stay. The host key stays on this browser's disk, so it is stable.
 const SSHD = `set -e
 [ -x /usr/sbin/sshd ] || apk add -q openssh-server openssh-sftp-server
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p -m 700 /root/.ssh /run/sshd /var/empty
 grep -q '/community$' /etc/apk/repositories || sed -n 's|/main$|/community|p' /etc/apk/repositories >> /etc/apk/repositories
 grep -qs '^registry=' /root/.npmrc || echo 'registry=http://npm.tabbox/' >> /root/.npmrc
-umask 077; cat > /root/.ssh/authorized_keys
+umask 077; key=$(cat); touch /root/.ssh/authorized_keys
+[ -z "$key" ] || echo "$key" > /root/.ssh/authorized_keys
 sed -i 's/^root:[!*]*:/root:*:/' /etc/shadow
 hostname "$1"
 /usr/sbin/sshd -o ListenAddress=127.0.0.1 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \\
   -o PermitRootLogin=prohibit-password -o HostKey=/etc/ssh/ssh_host_ed25519_key -o AllowTcpForwarding=yes -o UseDNS=no
 sync
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2`;
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2
+grep -c . /root/.ssh/authorized_keys || true`;
 
-async function run(name: string, gh: string) {
+async function run(name: string, pub: string) {
   show("running");
   store.set(`ok:${name}`, location.hash);
   $("stop").onclick = () => stop("Stopped");
   try {
     const support = await checkSupport();
     if (!support.ok) return stop("This browser cannot run it", support.problems.join(" "));
-    const keys = await keysOf(gh);
     say("Starting Linux");
     // One tab owns a box's disk.
     const held = await new Promise<boolean>((ok) => navigator.locks.request(`box:${name}`, { ifAvailable: true }, (l) => { ok(!!l); return l ? new Promise(() => {}) : undefined; }));
@@ -155,10 +114,12 @@ async function run(name: string, gh: string) {
     vm = k;
     k.exited.then((r) => { if (!stopped) stop("Linux stopped", `${r.kind} ${r.reason ?? ""}`); });
     say("Starting SSH");
-    const r = await k.exec("sh", ["-c", SSHD, "sh", name.slice(0, 63)], { user: "root", input: keys.join("\n") + "\n" });
+    const r = await k.exec("sh", ["-c", SSHD, "sh", name.slice(0, 63)], { user: "root", input: pub && `ssh-ed25519 ${pub}\n` });
     if (r.exitCode !== 0) return stop("SSH did not start", r.stderr.slice(-300));
-    $("hostkey").textContent = r.stdout.trim();
-    $("access").textContent = `${gh}, ${keys.length} key${keys.length > 1 ? "s" : ""}`;
+    const [hostkey, keys] = r.stdout.trim().split("\n");
+    $("hostkey").textContent = hostkey;
+    code = keys === "0" ? random(12) : "";
+    $("addCmd").textContent = $("addCmd").dataset.text = `tabbox add ${name} ${code}`;
     $("size2").textContent = size;
     $("sshCmd").textContent = $("sshCmd").dataset.text = `ssh ${name}.tab`;
     connectRelay(name);
@@ -171,6 +132,21 @@ async function run(name: string, gh: string) {
 // --- Relay ------------------------------------------------------------------------------------------------------
 const OPEN = 0, DATA = 1, CLOSE = 2;
 let relay: WebSocket | null = null;
+/** While the tab has no key: whoever has this code (it is on the screen) can add one, once. */
+let code = "";
+let wrong = 0;
+const access = () => { $("add").hidden = !code; $("sshCmd").hidden = !!code; };
+
+/** `tabbox add <name> <code>` sends "TABBOX-ADD <code> <key>" where SSH would send its version. */
+async function addKey(line: string): Promise<boolean> {
+  const [, given, pub] = line.trim().split(" ");
+  if (!code || wrong >= 10) return false;
+  if (given !== code || !validPub(pub ?? "")) { wrong++; return false; }
+  code = "";
+  const r = await vm!.exec("sh", ["-c", "cat >> /root/.ssh/authorized_keys && sync"], { user: "root", input: `ssh-ed25519 ${pub}\n` });
+  access();
+  return r.exitCode === 0;
+}
 
 function connectRelay(name: string) {
   let secret = store.get(`secret:${name}`);
@@ -189,7 +165,7 @@ function connectRelay(name: string) {
   };
   const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
 
-  ws.onopen = () => { $("facts").hidden = $("sshCmd").hidden = false; say("This tab is shared", "Keep it open."); count(); };
+  ws.onopen = () => { $("facts").hidden = false; access(); say("This tab is shared", "Keep it open."); count(); };
   ws.onmessage = (e) => {
     if (typeof e.data === "string") return;
     const v = new DataView(e.data as ArrayBuffer), id = v.getUint32(0, true), type = v.getUint8(4);
@@ -212,7 +188,13 @@ function connectRelay(name: string) {
     const sock = vm!.connect(22);
     let chain: Promise<unknown> = sock.then((s: GuestSocket) => s.writable.getWriter());
     const writer = chain as Promise<WritableStreamDefaultWriter<Uint8Array>>;
+    let first = true;
     clients.set(id, (b) => {
+      const line = first && b ? new TextDecoder().decode(b.subarray(0, 200)) : "";
+      first = false;
+      if (line.startsWith("TABBOX-ADD ")) {
+        return void addKey(line).catch(() => false).then((ok) => { send(id, DATA, new TextEncoder().encode(ok ? "TABBOX-OK" : "TABBOX-NO")); send(id, CLOSE); clients.get(id)?.(null); });
+      }
       // ponytail: no flow control here; SSH's own window (about 2 MB per channel) bounds what can queue.
       if (b) return void (chain = chain.then(async () => (await writer).write(b)).catch(() => {}));
       clients.delete(id);
@@ -253,28 +235,27 @@ addEventListener("pagehide", () => { vm?.sync({ timeout: 1000 }).catch(() => {})
 addEventListener("hashchange", () => location.reload());
 addEventListener("popstate", () => location.reload());
 
-const name = args.get("name"), gh = args.get("gh");
-if (name && gh && /^[a-z0-9][a-z0-9-]{7,47}$/.test(name) && /^[A-Za-z0-9-]{1,39}$/.test(gh)) open(name, gh);
+const name = args.get("name"), pub = (args.get("pub") ?? "").replaceAll("-", "+").replaceAll("_", "/");
+if (name && /^[a-z0-9][a-z0-9-]{7,47}$/.test(name) && (!pub || validPub(pub))) open(name, pub);
 else home();
 
-function access() { return fetch(`/access/${key}`).then((r) => r.ok, () => false); }
+function siteOpen() { return fetch(`/access/${key}`).then((r) => r.ok, () => false); }
 
-async function open(name: string, gh: string) {
+async function open(name: string, pub: string) {
+  const invalid = (why: string) => { show("running"); return stop("This link is not valid", why); };
   const before = store.get(`ok:${name}`);
-  const owner = before && new URLSearchParams(before.slice(1)).get("gh");
-  // A name keeps its disk, so it stays with the person it was shared with.
-  if (owner && owner.toLowerCase() !== gh.toLowerCase()) { show("running"); return stop("This link is not valid", `This name belongs to @${owner}.`); }
-  if (!(await access())) { show("running"); return stop("This link is not valid", "Ask for a new one."); }
+  // A name keeps its disk, so it stays with the key it was shared with.
+  if (before && (new URLSearchParams(before.slice(1)).get("pub") ?? "") !== (args.get("pub") ?? "")) return invalid("This name belongs to another person.");
+  if (!(await siteOpen())) return invalid("Ask for a new one.");
   // Only the exact link that was accepted here starts alone. Another size or proxy asks again.
-  if (before === location.hash) return run(name, gh);
+  if (before === location.hash) return run(name, pub);
   show("consent");
-  $("who").textContent = `@${gh}`;
   $("size").textContent = size;
-  $("share").onclick = () => run(name, gh);
+  $("share").onclick = () => run(name, pub);
 }
 
 async function home() {
   if (args.get("key") && key) { store.set("key", key); history.replaceState(null, "", "/"); }
-  if (await access()) start();
+  if (await siteOpen()) start();
   else show("private");
 }

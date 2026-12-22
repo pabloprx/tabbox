@@ -98,9 +98,15 @@ command -v node >/dev/null || { echo "tabbox needs Node 22 or later"; exit 1; }
 node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' || { echo "tabbox needs Node 22 or later"; exit 1; }
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 curl -fsSL ${origin}/tab-ssh.mjs -o ~/.ssh/tab-ssh.mjs
+chmod +x ~/.ssh/tab-ssh.mjs
+run="node ~/.ssh/tab-ssh.mjs"
+if [ -d ~/.local/bin ]; then ln -sf ~/.ssh/tab-ssh.mjs ~/.local/bin/tabbox; run=tabbox; fi
+[ -f ~/.ssh/tabbox_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C tabbox -f ~/.ssh/tabbox_ed25519
 cat > ~/.ssh/tabbox.conf <<'EOF'
 Host *.tab
   User root
+  IdentityFile ~/.ssh/tabbox_ed25519
+  IdentitiesOnly yes
   ProxyCommand node ~/.ssh/tab-ssh.mjs %h
   StrictHostKeyChecking accept-new
   ForwardAgent no
@@ -113,7 +119,7 @@ if ! grep -q '^Include tabbox.conf$' ~/.ssh/config; then
   old=$(cat ~/.ssh/config)
   printf 'Include tabbox.conf\\n\\n%s\\n' "$old" > ~/.ssh/config
 fi
-echo "Ready: ssh <name>.tab"
+echo "Ready. Make a link for a computer: $run new"
 `;
 
 export default {
@@ -145,11 +151,6 @@ export default {
       server.accept();
       wisp(server);
       return new Response(null, { status: 101, webSocket: client });
-    }
-    const gh = url.pathname.match(/^\/keys\/([A-Za-z0-9-]{1,39})$/);
-    if (gh) {
-      const r = await fetch(`https://github.com/${gh[1]}.keys`, { cf: { cacheTtl: 60 } });
-      return text(r.ok ? await r.text() : "", r.ok ? 200 : 404);
     }
     // The guest's npm registry (http://npm.tabbox): a Worker socket cannot reach the real one, fetch() can. Read only.
     if (url.pathname.startsWith("/npm/")) {

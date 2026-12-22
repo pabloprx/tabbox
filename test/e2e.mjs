@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -22,13 +22,17 @@ if (!process.env.BASE) {
   for (let i = 0; !(await fetch(BASE).then((r) => r.ok, () => false)); i++) { assert(i < 60, "wrangler dev did not start"); await new Promise((r) => setTimeout(r, 500)); }
 }
 for (const k of ["good", "bad"]) execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, k)]);
-const pub = readFileSync(join(dir, "good.pub"), "utf8").split(" ").slice(0, 2).join(" ");
+const pubOf = (k) => readFileSync(join(dir, `${k}.pub`), "utf8").split(" ")[1].trim().replaceAll("+", "-").replaceAll("/", "_");
 writeFileSync(join(dir, "tab-ssh.mjs"), await (await fetch(`${BASE}/tab-ssh.mjs`)).text());
 
 const name = `e2e-${randomBytes(6).toString("hex")}`;
 const opts = (key = "good") => ["-F", "none", "-i", join(dir, key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", `UserKnownHostsFile=${dir}/kh`,
   "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", `ProxyCommand=node ${dir}/tab-ssh.mjs %h`];
-const link = (n, gh = "tester", more = "") => `${BASE}/#name=${n}&gh=${gh}&key=${KEY}${more}`;
+const link = (n, who = "good", more = "") => `${BASE}/#name=${n}&pub=${pubOf(who)}&key=${KEY}${more}`;
+// The command line tool, in a home of its own with the "good" key.
+mkdirSync(join(dir, ".ssh"));
+for (const e of ["", ".pub"]) writeFileSync(join(dir, ".ssh", `tabbox_ed25519${e}`), readFileSync(join(dir, `good${e}`)));
+const cli = async (...a) => (await run("node", [join(dir, "tab-ssh.mjs"), ...a], { env: { ...process.env, HOME: dir, TABBOX_KEY: KEY } })).stdout.trim();
 const ssh = async (cmd, key, to = name) => (await run("ssh", [...opts(key), `root@${to}.tab`, cmd], { maxBuffer: 1 << 26 })).stdout.trim();
 const step = async (label, f) => { const t = performance.now(); const r = await f(); console.log(`ok ${label}: ${Math.round(performance.now() - t)} ms${r ? `  ${r}` : ""}`); return r; };
 
@@ -36,7 +40,6 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/
 const context = await browser.newContext();
 const page = await context.newPage();
 page.on("pageerror", (e) => console.log("page error:", e.message));
-await context.route("**/keys/*", (r) => r.fulfill({ contentType: "text/plain", body: `${pub}\ncommand="evil" ${pub}\n` }));
 const open = async (p = page) => { await p.waitForFunction(() => /shared|not |Could|cannot|stopped/i.test(document.getElementById("state").textContent), null, { timeout: 120_000 }); assert.equal(await p.textContent("#state"), "This tab is shared", await p.textContent("#note")); };
 
 try {
@@ -46,7 +49,7 @@ try {
   assert(await page.isVisible("#share"), "a stranger's link must ask first");
   await step("first start (download, boot, install sshd)", async () => { await page.click("#share"); await open(); return page.textContent("#hostkey"); });
   await step("ssh uname", () => ssh("uname -srm; id -un"));
-  await step("only the plain key line was installed", async () => assert.equal(await ssh("grep -c . /root/.ssh/authorized_keys; grep -c evil /root/.ssh/authorized_keys || true"), "1\n0"));
+  await step("only the key of the link was installed", async () => assert.equal(await ssh("cut -d' ' -f2 /root/.ssh/authorized_keys | tr +/ -_"), pubOf("good")));
   await step("ssh true x5, one by one", async () => { for (let i = 0; i < 5; i++) await ssh("true"); });
   await step("8 sessions at once", async () => assert.deepEqual(await Promise.all([...Array(8).keys()].map((i) => ssh(`echo ${i}`))), [...Array(8).keys()].map(String)));
   const big = randomBytes(10 << 20);
@@ -80,19 +83,19 @@ try {
     await other.goto(BASE);
     await other.waitForSelector("#private:visible");
     await other.goto("about:blank");
-    await other.goto(`${BASE}/#name=stranger-12345&gh=tester`);
+    await other.goto(`${BASE}/#name=stranger-12345&pub=${pubOf("bad")}`);
     await other.waitForFunction(() => /not valid/.test(document.getElementById("state").textContent));
     const opened = await other.evaluate(() => Promise.all(["/wisp/", "/wisp/wrongkey/", "/box/stranger-12345/host"].map((p) => new Promise((r) => {
       const w = new WebSocket(location.origin.replace(/^http/, "ws") + p, ["tabbox", "x".repeat(32)]); w.onopen = () => r(true); w.onerror = () => r(false); }))));
     assert.deepEqual(opened, [false, false, false]);
     await other.close();
   });
-  await step("same name for another GitHub user: refused; another size: asks again", async () => {
+  await step("same name with another key: refused; another size: asks again", async () => {
     const other = await context.newPage();
-    await other.goto(link(name, "mallory"));
-    await other.waitForFunction(() => /belongs to @tester/.test(document.getElementById("note").textContent));
+    await other.goto(link(name, "bad"));
+    await other.waitForFunction(() => /belongs to another person/.test(document.getElementById("note").textContent));
     await other.goto("about:blank");
-    await other.goto(link(name, "tester", "&mem=4096"));
+    await other.goto(link(name, "good", "&mem=4096"));
     await other.waitForSelector("#share:visible");
     await other.close();
     assert.equal(await ssh("echo still"), "still");
@@ -109,6 +112,32 @@ try {
     const both = await time(async () => assert.deepEqual(await Promise.all([ssh(work), ssh(work, "good", two)]), [name, two]));
     await other.close();
     return `one job ${one} s, two jobs in two tabs ${both} s`;
+  });
+  await step("CLI: new, open the link, list, ssh", async () => {
+    const [url, cmd] = (await cli("new", "laptop", "cpus=1", "mem=512")).split("\n"), n = cmd.match(/^ssh (laptop-\w{10})\.tab$/)[1];
+    const other = await (await browser.newContext()).newPage();
+    await other.goto(url);
+    await other.click("#share");
+    await open(other);
+    assert.match(await cli("list"), new RegExp(`online +${n}`));
+    assert.equal(await ssh("hostname", "good", n), n);
+    await other.close();
+  });
+  await step("Use this computer: only the code on the screen lets a key in, once", async () => {
+    const mine = await browser.newContext(), other = await mine.newPage();
+    await other.goto(`${BASE}/#key=${KEY}`);
+    await other.click("#here");
+    await other.waitForSelector("#addCmd:visible", { timeout: 60_000 });
+    const [, , n, code] = (await other.getAttribute("#addCmd", "data-text")).split(" ");
+    await assert.rejects(ssh("true", "good", n), /Permission denied/);
+    await assert.rejects(cli("add", n, "wrongwrong12"), /wrong or used code/);
+    assert.equal(await cli("add", n, code), `ssh ${n}.tab`);
+    assert.equal(await ssh("hostname", "good", n), n);
+    await assert.rejects(cli("add", n, code), /wrong or used code/);
+    await other.reload();
+    await other.waitForSelector("#sshCmd:visible", { timeout: 60_000 });
+    assert.equal(await ssh("hostname", "good", n), n);
+    await other.close();
   });
   await ssh("echo kept > /root/kept; sync");
   await step("reload: starts alone, same host key, same files", async () => { await page.reload(); await open(); assert.equal(await ssh("cat /root/kept"), "kept"); });

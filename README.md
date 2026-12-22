@@ -7,30 +7,47 @@ anywhere. Nothing is installed on the computer that runs it: no Docker, no VM, n
 
 ```sh
 curl -fsSL https://your-site/setup | sh          # once, on the computer you type from (Node 22+)
-ssh pabloprx-x7k2m9qh4d.tab                      # the name is on the page
+ssh tab-x7k2m9qh4d.tab                           # the name is on the page
 ```
 
 `scp`, `sftp`, `ssh -L` and `ssh box 'command'` work, so scripts and coding agents can use it as a remote machine.
 
 ## Borrow a computer
 
-1. Type your GitHub username and press **Copy link for another computer**.
+1. `tabbox new` prints a link and an `ssh` command. (The setup above installs `tabbox`.)
 2. Send the link. The other person opens it and presses **Share this tab**.
-3. `ssh` in with the key you have on GitHub. It ends when they close the tab.
+3. Run the `ssh` command. It ends when they close the tab.
 
-Add `&cpus=8&mem=4096` to the link for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
+On a computer of your own, open the site and press **Use this computer**. The tab shows a `tabbox add` command with a
+code that works once: run it on the computer you type from.
+
+Add `cpus=8 mem=4096` to `tabbox new` for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
 stay free). One link is one tab. For more machines, copy more links: they can go to one computer or to several.
+
+## From scripts and agents
+
+`ssh <name>.tab 'command'` is plain SSH, so an agent needs nothing else.
+
+```sh
+tabbox new ana cpus=4 mem=4096  # a link to open on the other computer, and the ssh command (ana-x7k2m9qh4d.tab)
+tabbox list                     # online / offline
+tabbox add <name> <code>        # get into a tab that shows a code
+```
+
+The setup puts `tabbox` in `~/.local/bin` if that folder exists; otherwise run `node ~/.ssh/tab-ssh.mjs`. On a site
+with a key, set `TABBOX_KEY`.
 
 ## How it works
 
 ```
-ssh ── ProxyCommand (Node, 35 lines) ──wss──► Durable Object ◄──wss── tab: unkernel (Linux in WebAssembly) + sshd
+ssh ── ProxyCommand (small Node script) ──wss──► Durable Object ◄──wss── tab: unkernel (Linux in WebAssembly) + sshd
 ```
 
 - Linux runs in the tab with [unkernel](https://github.com/pithings/unkernel). The disk stays in that browser.
 - The Durable Object only joins the two sockets. SSH is encrypted from your terminal to the tab, so the relay cannot
   read it. It sleeps when nothing moves.
-- Only the SSH keys of the GitHub user in the link get in. Passwords are off.
+- No accounts. The setup makes an SSH key only for tabs, and its public half travels in the link. Only that key gets in.
+  Passwords are off.
 - The first tab that uses a name owns it. Another computer cannot take it.
 
 ## Who can see what
@@ -40,7 +57,7 @@ ssh ── ProxyCommand (Node, 35 lines) ──wss──► Durable Object ◄�
 - **You are not safe from them:** the machine runs in their browser, so they can read its memory and disk. SSH protects
   the way there, not the box itself. No passwords, keys or private data in a borrowed tab.
 - The setup never forwards your SSH agent to a box.
-- A link that was changed (another size, another proxy) asks for permission again. A name never moves to another GitHub user.
+- A link that was changed (another size, another proxy) asks for permission again. A name never moves to another key.
 - Whoever has a link first can take its place. Send it only to the person you mean.
 
 ## Run your own
