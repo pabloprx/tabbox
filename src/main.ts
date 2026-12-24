@@ -272,16 +272,18 @@ async function watch(k: KernelHandle, name: string) {
     $("pause").textContent = paused ? "Continue" : "Pause";
     say(paused ? "Paused" : shared);
   };
-  // In a cloud, Linux keeps the time: a browser slows down the timers of a page that nobody sees, and the owner wants the load.
-  const p = await k.spawn("sh", ["-c", `echo $$; while ${pool ? "sleep 1 || :" : "read -r _"}; do head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null; echo END; done`], { pty: false, user: "root" });
-  p.stderr.cancel();
-  const ask = p.stdin.getWriter(), nl = new TextEncoder().encode("\n");
   const bars = $("graph");
   bars.replaceChildren(...Array.from({ length: 60 }, () => document.createElement("i")));
-  let waiting = false, buf = "", self = "";
+  let ask: WritableStreamDefaultWriter<Uint8Array> | null = null, waiting = 0, heard = Date.now(), run = 0, self = "", old: { kill(s?: string): void } | null = null;
   let last: { total: number; busy: number; cpu: Map<string, number> } | null = null;
+  const nl = new TextEncoder().encode("\n");
   // One tab of another person: asks only while somebody can see it.
-  const sample = () => { if (!pool && !waiting && !document.hidden && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
+  const sample = () => {
+    if (stopped) return;
+    // unkernel sometimes stops delivering this stream (1 start in 9 when SSH connections open at once): start another one.
+    if ((pool || waiting) && Date.now() - Math.max(heard, waiting) > 6000) return void start().catch(() => {});
+    if (!pool && !waiting && !document.hidden && ask) { waiting = Date.now(); ask.write(nl).catch(() => {}); }
+  };
   sampling = window.setInterval(sample, 1000);
   $("live").hidden = false;
 
@@ -313,20 +315,34 @@ async function watch(k: KernelHandle, name: string) {
     const mem = (k: string) => Number(lines.find((l) => l.startsWith(k))?.match(/\d+/)?.[0]) / 1024;
     $("memory").textContent = `${Math.round(mem("MemTotal") - mem("MemAvailable"))} of ${memoryMiB} MB`;
   };
-  (async () => {
+  async function start() {
+    const mine = ++run;
+    old?.kill("KILL");
+    heard = Date.now();
+    waiting = 0;
+    self = "";
+    // In a cloud, Linux keeps the time: a browser slows down the timers of a page that nobody sees, and the owner wants the load.
+    // One printf for each sample: many small writes make the stall above more likely.
+    const p = await k.spawn("sh", ["-c", `echo $$; while ${pool ? "sleep 1" : "read -r _"}; do printf '%s\\nEND\\n' "$(head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null)"; done`], { pty: false, user: "root" });
+    old = p;
+    p.stderr.cancel();
+    ask = p.stdin.getWriter();
     const reader = p.stdout.pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>).getReader();
+    let buf = "";
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done || mine !== run) return void reader.cancel().catch(() => {});
+      heard = Date.now();
       buf += value;
-      if (!self && buf.includes("\n")) { self = buf.slice(0, buf.indexOf("\n")); buf = buf.slice(self.length + 1); sample(); }
+      if (!self && buf.includes("\n")) { self = buf.slice(0, buf.indexOf("\n")); buf = buf.slice(self.length + 1); }
       const end = buf.indexOf("END\n");
       if (end < 0) continue;
       draw(buf.slice(0, end));
       buf = buf.slice(end + 4);
-      waiting = false;
+      waiting = 0;
     }
-  })().catch(() => {});
+  }
+  start().catch(() => {});
 }
 
 /** For your own computer: a shell in the page. */

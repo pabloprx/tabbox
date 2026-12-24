@@ -65,6 +65,14 @@ try {
     await viewer.setViewportSize({ width: 1200, height: 800 });
     await new Promise((r) => busy.on("close", r));
   });
+  await step("the load report starts again after it stalls", async () => {
+    const pid = () => sh(`ssh ${ana.host} "pgrep -f 'proc/[s]tat' | tail -n1"`), first = await pid();
+    await sh(`ssh ${ana.host} "kill -STOP ${first}"`);
+    for (let i = 0; (await pid()) === first; i++) { assert(i < 15, "no new process"); await new Promise((r) => setTimeout(r, 1000)); }
+    const busy = spawn("ssh", [ana.host, "timeout 20 sha256sum /dev/zero"], { stdio: "ignore" });
+    await ana.page.waitForFunction(() => parseInt(document.getElementById("load").textContent) > 60, null, { timeout: 15_000 });
+    busy.kill();
+  });
   await step("a guest reaches package sites and GitHub, nothing else", async () => {
     await Promise.all([
       sh(`ssh ${leo.host} 'apk add -q python3 py3-pip git && pip install -q --break-system-packages six && git clone -q --depth 1 https://github.com/octocat/Hello-World /root/hw'`),
