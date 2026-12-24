@@ -154,8 +154,18 @@ Compute, same server. "Small" is the setup a Durable Object can run (no JIT, 1 C
 | Shell loop, 200,000 turns (native: bash, others: ash) | 0.35 s | 5.5 s | 16 s |
 | Python loop, 3 million turns (in the real tab) | 0.07 s | 3.5 s | not measured |
 
-Two tabs on one computer ran two shell loops in 6.1 s; one loop alone took 5.9 s. Six jobs with `tabbox map` took 5.9 s on
-two tabs of one CPU, and 10.2 s on one.
+On a Mac (M4 Max, Chrome, the live site, 2026-12-24): a new device is ready in 4-7 s, a Python loop of 3 million turns takes
+about 2.1 s (0.15 s without the tab), and `npm install express` takes 15 s. 200 tiny jobs with `tabbox map` on three devices take 3.6 s.
+
+The same Mac with [TinyARM](https://trylle.com/xlab/tinyarm) as the engine, 1 CPU, best of 3:
+
+| | unkernel | TinyARM |
+|---|---|---|
+| Boot | 3.0 s | 5.7 s |
+| Python loop, 3 million turns | 2.0 s | 2.9 s |
+| sha256 of 32 MB | 0.84 s | 1.5 s |
+| gzip | 1.40 s | 1.36 s |
+| Shell loop | 4.0 s | 2.4 s |
 
 That is why the Durable Object is the meeting point here and not the computer. If a 64-100 MB machine with no tab open
 is what you need, see [computerplease](https://github.com/southpolesteve/computerplease) and
