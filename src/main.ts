@@ -162,6 +162,18 @@ async function run(name: string, pub: string) {
 // --- Relay ------------------------------------------------------------------------------------------------------
 const OPEN = 0, DATA = 1, CLOSE = 2;
 let relay: WebSocket | null = null;
+/** A phone that changes its network can hold a dead socket that looks open. No answer to a ping: close it, and the owner of the socket connects again. */
+function keepAlive(ws: WebSocket) {
+  let alive = true;
+  ws.addEventListener("message", () => { alive = true; });
+  const t = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (!alive) { clearInterval(t); ws.close(); ws.dispatchEvent(new CloseEvent("close")); return; }
+    alive = false;
+    ws.send("ping");
+  }, 30_000);
+  ws.addEventListener("close", () => clearInterval(t), { once: true });
+}
 /** While the tab has no key: whoever has this code (it is on the screen) can add one, once. */
 let code = "";
 let wrong = 0;
@@ -193,7 +205,7 @@ function connectRelay(name: string) {
     if (body) b.set(body, 5);
     ws.send(b);
   };
-  const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
+  keepAlive(ws);
 
   ws.onopen = () => { $("details").hidden = false; access(); say(paused ? "Paused" : shared); count(); };
   ws.onmessage = (e) => {
@@ -204,7 +216,7 @@ function connectRelay(name: string) {
     else clients.get(id)?.(null);
   };
   ws.onclose = (e) => {
-    clearInterval(ping);
+    ws.onclose = ws.onmessage = null;
     for (const end of clients.values()) end(null);
     clients.clear();
     if (stopped) return;
@@ -260,15 +272,16 @@ async function watch(k: KernelHandle, name: string) {
     $("pause").textContent = paused ? "Continue" : "Pause";
     say(paused ? "Paused" : shared);
   };
-  const p = await k.spawn("sh", ["-c", `echo $$; while read -r _; do head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null; echo END; done`], { pty: false, user: "root" });
+  // In a cloud, Linux keeps the time: a browser slows down the timers of a page that nobody sees, and the owner wants the load.
+  const p = await k.spawn("sh", ["-c", `echo $$; while ${pool ? "sleep 1 || :" : "read -r _"}; do head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null; echo END; done`], { pty: false, user: "root" });
   p.stderr.cancel();
   const ask = p.stdin.getWriter(), nl = new TextEncoder().encode("\n");
   const bars = $("graph");
   bars.replaceChildren(...Array.from({ length: 60 }, () => document.createElement("i")));
   let waiting = false, buf = "", self = "";
   let last: { total: number; busy: number; cpu: Map<string, number> } | null = null;
-  // Asks only while somebody can see it.
-  const sample = () => { if (!waiting && (pool || !document.hidden) && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
+  // One tab of another person: asks only while somebody can see it.
+  const sample = () => { if (!pool && !waiting && !document.hidden && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
   sampling = window.setInterval(sample, 1000);
   $("live").hidden = false;
 
@@ -373,9 +386,9 @@ let lastTold = "";
 /** Tells the cloud that this device is here, and how busy it is. */
 function join(name: string) {
   const ws = (cable = new WebSocket(`${wsOrigin}/pool/${pool}/join`));
-  const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
+  keepAlive(ws);
   ws.onopen = () => { lastTold = ""; tell(name, 0, ""); };
-  ws.onclose = () => { clearInterval(ping); if (!stopped) setTimeout(() => !stopped && join(name), 2000); };
+  ws.onclose = () => { ws.onclose = null; if (!stopped) setTimeout(() => !stopped && join(name), 2000); };
 }
 function tell(name: string, load: number, running: string) {
   // Steps of 5%: an idle device says nothing, so the server can sleep.
@@ -413,9 +426,10 @@ function cloud(id: string) {
     }
   };
   (function watch() {
-    const ws = new WebSocket(`${wsOrigin}/pool/${id}/watch`), ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
+    const ws = new WebSocket(`${wsOrigin}/pool/${id}/watch`);
+    keepAlive(ws);
     ws.onmessage = (e) => { if (e.data !== "pong") draw(JSON.parse(e.data)); };
-    ws.onclose = () => { clearInterval(ping); $("cloudNote").textContent = "Reconnecting"; setTimeout(watch, 2000); };
+    ws.onclose = () => { ws.onclose = null; $("cloudNote").textContent = "Reconnecting"; setTimeout(watch, 2000); };
   })();
 }
 

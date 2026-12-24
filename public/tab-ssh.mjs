@@ -145,34 +145,85 @@ if (cmd === "map") {
   const template = rest.join(" ");
   if (!template || process.stdin.isTTY) fail("usage: ls songs/*.wav | tabbox map 'flac {}'", 2);
   const lines = readFileSync(0, "utf8").split("\n").filter(Boolean);
-  const queue = lines.map((line, i) => ({ i, line, tries: 0 })), results = [], where = {};
+  const queue = lines.map((line, i) => ({ i, line, tries: 0 })), results = [], where = {}, channels = new Set();
   let done = 0, shown = 0, failed = 0;
-  /** One worker per CPU of a tab. A job whose tab went away goes back to the queue for another one. */
+  const all = () => done === lines.length;
+  const settle = (n, job, r) => {
+    results[job.i] = r;
+    done++;
+    where[n] = (where[n] ?? 0) + 1;
+    // Results come out in the order of the input.
+    for (; results[shown]; shown++) {
+      const { code, out, err } = results[shown];
+      process.stdout.write(out); process.stderr.write(err);
+      if (code) { failed++; console.error(`tabbox: exit ${code}: ${lines[shown]}`); }
+      results[shown] = { shown: true };
+    }
+    if (all()) for (const c of channels) c.end();
+  };
+  // Runs in the device: a job per line (base64), and for each one "<exit code> <bytes of stdout> <bytes of stderr> <start> <end>", then both.
+  const LOOP = `d=$(mktemp -d); trap 'rm -rf $d' EXIT; while read -r l; do echo "$l" | base64 -d > $d/c; read -r s _ < /proc/uptime; sh $d/c > $d/o 2> $d/e < /dev/null; c=$?; read -r t _ < /proc/uptime; echo "$c $(wc -c < $d/o) $(wc -c < $d/e) $s $t"; cat $d/o $d/e; done`;
+  /** One open channel. While jobs are short it gets the next ones before it asks, so the way there and back costs no time. */
+  const channel = (n) => new Promise((closed) => {
+    const p = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", `${n}.tab`, LOOP], { stdio: ["pipe", "pipe", "ignore"] });
+    const mine = [];
+    let buf = Buffer.alloc(0), ahead = 1;
+    const self = {
+      took: 0,
+      end: () => p.stdin.end(),
+      /** Would the others finish everything before this one finishes one more? Then it is too slow to help. */
+      late() {
+        const others = [...channels].filter((c) => c !== self && c.took);
+        return self.took > queue.length / others.reduce((sum, c) => sum + 1 / c.took, 0) + Math.min(...others.map((c) => c.took));
+      },
+      // Never more than a fair share: a slow device must not sit on jobs that an idle one could run.
+      give() {
+        while (queue.length && !self.late() && mine.length < Math.max(1, Math.min(ahead, queue.length / channels.size))) {
+          const job = queue.shift();
+          mine.push(job);
+          p.stdin.write(`${Buffer.from(template.includes("{}") ? template.replaceAll("{}", () => quote(job.line)) : `${template} ${quote(job.line)}`).toString("base64")}\n`);
+        }
+      },
+    };
+    channels.add(self);
+    p.stdin.on("error", () => {});
+    p.stdout.on("data", (b) => {
+      buf = Buffer.concat([buf, b]);
+      for (;;) {
+        const nl = buf.indexOf(10);
+        if (nl < 0) return;
+        const [code, o, e, from, to] = buf.subarray(0, nl).toString().split(" ").map(Number), start = nl + 1;
+        if (buf.length < start + o + e) return;
+        settle(n, mine.shift(), { code, out: buf.subarray(start, start + o), err: buf.subarray(start + o, start + o + e) });
+        buf = buf.subarray(start + o + e);
+        self.took = Math.max(0.03, to - from);
+        ahead = Math.min(16, Math.ceil(0.5 / self.took));
+        self.give();
+      }
+    });
+    p.on("close", () => {
+      channels.delete(self);
+      if (mine[0] && ++mine[0].tries >= 5) settle(n, mine.shift(), { code: 255, out: "", err: "" });
+      queue.unshift(...mine);
+      for (const c of channels) c.give();
+      closed();
+    });
+    self.give();
+  });
+  /** One per CPU of a device. The jobs of a device that went away go to the others. */
   const worker = async (n) => {
-    while (done < lines.length) {
-      const job = queue.shift();
-      if (!job) { await new Promise((r) => setTimeout(r, 100)); continue; }
-      const r = await inTab(n, template.includes("{}") ? template.replaceAll("{}", () => quote(job.line)) : `${template} ${quote(job.line)}`);
-      if (r.code === 255 && ++job.tries < 5) {
-        queue.unshift(job);
-        if (!(await isOnline(n).catch(() => false))) return;
-        continue;
-      }
-      results[job.i] = r;
-      done++;
-      where[n] = (where[n] ?? 0) + 1;
-      // Results come out in the order of the input.
-      for (; results[shown]; shown++) {
-        const { code, out, err } = results[shown];
-        process.stdout.write(out); process.stderr.write(err);
-        if (code) { failed++; console.error(`tabbox: exit ${code}: ${lines[shown]}`); }
-        results[shown] = { shown: true };
-      }
+    while (!all()) {
+      await channel(n);
+      if (all() || !(await isOnline(n).catch(() => false))) return;
+      await new Promise((r) => setTimeout(r, 300));
     }
   };
-  await Promise.all((await online()).map(async (n) => {
-    const cpus = Number((await inTab(n, "nproc")).out) || 0;
-    await Promise.all(Array.from({ length: cpus }, () => worker(n)));
+  if (!lines.length) process.exit(0);
+  const on = (await status()).filter((b) => b.on);
+  if (!on.length) fail("no device is online. Add one: tabbox invite");
+  await Promise.all(on.map(async (b) => {
+    const cpus = b.cpus ?? (Number((await inTab(b.name, "nproc")).out) || 0);
+    await Promise.all(Array.from({ length: cpus }, () => worker(b.name)));
   }));
   console.error(`tabbox: ${done}/${lines.length} done${failed ? `, ${failed} failed` : ""} (${Object.entries(where).map(([n, c]) => `${n} ${c}`).join(", ")})`);
   process.exit(done < lines.length || failed ? 1 : 0);
