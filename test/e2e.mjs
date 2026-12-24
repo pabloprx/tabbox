@@ -70,6 +70,7 @@ try {
   });
   await step("CPU: python loop", () => ssh(`python3 -c "import time;t=time.time();s=sum(i*i for i in range(3000000));print('3M iterations %.2f s'%(time.time()-t))"`));
   await step("wrong key is refused", () => assert.rejects(ssh("true", "bad"), /Permission denied/));
+  await step("12 wrong keys do not lock out the right one", async () => { await Promise.all([...Array(12)].map(() => ssh("true", "bad").catch(() => {}))); assert.equal(await ssh("echo in"), "in"); });
   await step("another computer cannot take the name", async () => {
     const other = await (await browser.newContext()).newPage();
     await other.goto(BASE);
@@ -135,7 +136,8 @@ try {
     assert.equal(await ssh("hostname", "good", n), n);
     await assert.rejects(cli("add", n, code), /wrong or used code/);
     await other.reload();
-    await other.waitForSelector("#sshCmd:visible", { timeout: 60_000 });
+    await other.waitForSelector("#details:visible", { timeout: 60_000 });
+    assert.equal(await other.isVisible("#add"), false, "the code is gone once a key is in");
     assert.equal(await ssh("hostname", "good", n), n);
     await other.close();
   });

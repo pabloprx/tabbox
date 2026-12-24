@@ -22,7 +22,7 @@ const half = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) * 512;
 const memoryMiB = Math.max(256, Math.min(8192, half, Number(args.get("mem")) || 2048));
 const size = `${cpus} CPU${cpus > 1 ? "s" : ""}, ${memoryMiB >= 1024 ? `${+(memoryMiB / 1024).toFixed(1)} GB` : `${memoryMiB} MB`} of memory`;
 
-for (const id of ["setupCmd", "newCmd", "addCmd", "sshCmd"]) copyButton($(id));
+for (const id of ["setupCmd", "newCmd", "mapCmd", "addCmd", "sshCmd"]) copyButton($(id));
 function copyButton(b: HTMLElement) {
   b.onclick = async () => {
     await navigator.clipboard.writeText(b.dataset.text ?? b.textContent ?? "").catch(() => {});
@@ -59,10 +59,11 @@ let stopped = false;
 
 async function stop(why: string, note = "") {
   stopped = true;
-  $("facts").hidden = $("sshCmd").hidden = $("add").hidden = $("stop").hidden = true;
+  for (const id of ["live", "terminal", "details", "add", "pause", "stop"]) $(id).hidden = true;
   relay?.close();
   say(why, note);
   document.title = "tabbox";
+  clearInterval(sampling);
   const k = vm;
   vm = null;
   if (!k) return;
@@ -81,11 +82,17 @@ umask 077; key=$(cat); touch /root/.ssh/authorized_keys
 [ -z "$key" ] || echo "$key" > /root/.ssh/authorized_keys
 sed -i 's/^root:[!*]*:/root:*:/' /etc/shadow
 hostname "$1"
+# Everything that comes in over SSH lives in one cgroup, so the owner of the computer can pause it.
+cg=/sys/fs/cgroup; [ -e $cg/cgroup.procs ] || mount -t cgroup2 none $cg 2>/dev/null || true
+mkdir -p $cg/ssh 2>/dev/null && echo $$ > $cg/ssh/cgroup.procs || true
+# No penalties: every client comes from 127.0.0.1 here, so one with a wrong key would lock out the others.
 /usr/sbin/sshd -o ListenAddress=127.0.0.1 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \\
-  -o PermitRootLogin=prohibit-password -o HostKey=/etc/ssh/ssh_host_ed25519_key -o AllowTcpForwarding=yes -o UseDNS=no
+  -o PermitRootLogin=prohibit-password -o HostKey=/etc/ssh/ssh_host_ed25519_key -o AllowTcpForwarding=yes -o UseDNS=no -o MaxSessions=64 -o MaxStartups=64 -o PerSourcePenalties=no
+echo $$ > $cg/cgroup.procs || true
 sync
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2
-grep -c . /root/.ssh/authorized_keys || true`;
+grep -c . /root/.ssh/authorized_keys || true
+[ -e $cg/ssh/cgroup.freeze ] && echo pause || echo no`;
 
 async function run(name: string, pub: string) {
   show("running");
@@ -113,10 +120,14 @@ async function run(name: string, pub: string) {
     if (stopped) return void k.stop();
     vm = k;
     k.exited.then((r) => { if (!stopped) stop("Linux stopped", `${r.kind} ${r.reason ?? ""}`); });
-    say("Starting SSH");
+    if (pub) say("Starting SSH");
+    else {
+      say(shared);
+      terminal(k).catch((e) => say("The terminal stopped", (e as Error).message)); // SSH can come later
+    }
     const r = await k.exec("sh", ["-c", SSHD, "sh", name.slice(0, 63)], { user: "root", input: pub && `ssh-ed25519 ${pub}\n` });
     if (r.exitCode !== 0) return stop("SSH did not start", r.stderr.slice(-300));
-    const [hostkey, keys] = r.stdout.trim().split("\n");
+    const [hostkey, keys, canPause] = r.stdout.trim().split("\n");
     $("hostkey").textContent = hostkey;
     code = keys === "0" ? random(12) : "";
     $("addCmd").textContent = $("addCmd").dataset.text = `tabbox add ${name} ${code}`;
@@ -124,6 +135,10 @@ async function run(name: string, pub: string) {
     $("sshCmd").textContent = $("sshCmd").dataset.text = `ssh ${name}.tab`;
     connectRelay(name);
     keepAwake();
+    if (pub) {
+      $("pause").hidden = canPause !== "pause";
+      await watch(k);
+    }
   } catch (e) {
     stop("Could not start", (e as Error).message);
   }
@@ -135,7 +150,7 @@ let relay: WebSocket | null = null;
 /** While the tab has no key: whoever has this code (it is on the screen) can add one, once. */
 let code = "";
 let wrong = 0;
-const access = () => { $("add").hidden = !code; $("sshCmd").hidden = !!code; };
+const access = () => { $("add").hidden = !code; };
 
 /** `tabbox add <name> <code>` sends "TABBOX-ADD <code> <key>" where SSH would send its version. */
 async function addKey(line: string): Promise<boolean> {
@@ -165,7 +180,7 @@ function connectRelay(name: string) {
   };
   const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
 
-  ws.onopen = () => { $("facts").hidden = false; access(); say("This tab is shared", "Keep it open."); count(); };
+  ws.onopen = () => { $("details").hidden = false; access(); say(paused ? "Paused" : shared); count(); };
   ws.onmessage = (e) => {
     if (typeof e.data === "string") return;
     const v = new DataView(e.data as ArrayBuffer), id = v.getUint32(0, true), type = v.getUint8(4);
@@ -214,6 +229,98 @@ function connectRelay(name: string) {
       send(id, CLOSE);
       clients.get(id)?.(null);
     })();
+  }
+}
+
+// --- What the page shows while it runs ----------------------------------------------------------------------------
+let sampling = 0;
+let paused = false;
+const shared = args.get("pub") ? "This tab is shared" : "Linux in this tab";
+
+/** For the owner of a borrowed computer: how busy it is and with what, and a way to pause it. */
+async function watch(k: KernelHandle) {
+  $("pause").onclick = async () => {
+    paused = !paused;
+    await k.exec("sh", ["-c", `echo ${paused ? 1 : 0} > /sys/fs/cgroup/ssh/cgroup.freeze`], { user: "root" });
+    $("pause").textContent = paused ? "Continue" : "Pause";
+    say(paused ? "Paused" : shared);
+  };
+  const p = await k.spawn("sh", ["-c", `echo $$; while read -r _; do head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null; echo END; done`], { pty: false, user: "root" });
+  p.stderr.cancel();
+  const ask = p.stdin.getWriter(), nl = new TextEncoder().encode("\n");
+  const bars = $("graph");
+  bars.replaceChildren(...Array.from({ length: 60 }, () => document.createElement("i")));
+  let waiting = false, buf = "", self = "";
+  let last: { total: number; busy: number; cpu: Map<string, number> } | null = null;
+  // Asks only while somebody can see it.
+  const sample = () => { if (!waiting && !document.hidden && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
+  sampling = window.setInterval(sample, 1000);
+  $("live").hidden = false;
+
+  const draw = (text: string) => {
+    const lines = text.split("\n");
+    const cpu = lines.find((l) => l.startsWith("cpu "))!.trim().split(/\s+/).slice(1, 9).map(Number);
+    const total = cpu.reduce((a, b) => a + b, 0), now = { total, busy: total - cpu[3] - cpu[4], cpu: new Map<string, number>() };
+    const names = new Map<string, string>();
+    for (const l of lines) {
+      const m = l.match(/^(\d+) \((.*)\) \S (\d+) (.*)$/);
+      if (!m || m[3] === "2" || m[1] === self || m[3] === self || m[2].startsWith("sshd")) continue;
+      const f = m[4].split(" ");
+      names.set(m[1], m[2]);
+      now.cpu.set(m[1], Number(f[9]) + Number(f[10])); // utime + stime
+    }
+    if (last && now.total > last.total) {
+      const d = now.total - last.total, load = Math.min(1, (now.busy - last.busy) / d);
+      const use = new Map<string, number>();
+      for (const [pid, t] of now.cpu) use.set(names.get(pid)!, (use.get(names.get(pid)!) ?? 0) + (t - (last.cpu.get(pid) ?? 0)) / d);
+      const top = [...use].filter(([, u]) => u > 0.02).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const bar = bars.firstElementChild as HTMLElement;
+      bar.style.height = `${Math.max(2, load * 100)}%`;
+      bars.append(bar);
+      $("load").textContent = `${Math.round(load * 100)}% of ${cpus} CPU${cpus > 1 ? "s" : ""}`;
+      $("programs").textContent = top.length ? top.map(([n]) => n).join(", ") : load > 0.1 ? "Short commands" : "Nothing";
+    }
+    last = now;
+    const mem = (k: string) => Number(lines.find((l) => l.startsWith(k))?.match(/\d+/)?.[0]) / 1024;
+    $("memory").textContent = `${Math.round(mem("MemTotal") - mem("MemAvailable"))} of ${memoryMiB} MB`;
+  };
+  (async () => {
+    const reader = p.stdout.pipeThrough(new TextDecoderStream() as ReadableWritablePair<string, Uint8Array>).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      buf += value;
+      if (!self && buf.includes("\n")) { self = buf.slice(0, buf.indexOf("\n")); buf = buf.slice(self.length + 1); sample(); }
+      const end = buf.indexOf("END\n");
+      if (end < 0) continue;
+      draw(buf.slice(0, end));
+      buf = buf.slice(end + 4);
+      waiting = false;
+    }
+  })().catch(() => {});
+}
+
+/** For your own computer: a shell in the page. */
+async function terminal(k: KernelHandle) {
+  const [{ Terminal }, { FitAddon }] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")]);
+  document.body.classList.add("wide");
+  $("terminal").hidden = false;
+  const css = getComputedStyle(document.documentElement);
+  const t = new Terminal({ fontFamily: css.getPropertyValue("--mono"), fontSize: 14, cursorBlink: true, theme: { background: "#0f1724", foreground: "#e8edf5", cursor: "#ffd27d", selectionBackground: "#2b3a52" } });
+  const fit = new FitAddon();
+  t.loadAddon(fit);
+  t.open($("terminal"));
+  fit.fit();
+  new ResizeObserver(() => fit.fit()).observe($("terminal"));
+  t.focus();
+  while (!stopped) {
+    const sh = await k.spawn("sh", ["-l"], { user: "root", cwd: "/root", cols: t.cols, rows: t.rows });
+    const typed = t.onData((d) => void sh.write(d).catch(() => {})), sized = t.onResize(({ cols, rows }) => sh.resize(cols, rows));
+    await sh.output.pipeTo(new WritableStream<Uint8Array>({ write: (b) => new Promise<void>((r) => t.write(b, r)) })).catch(() => {});
+    typed.dispose();
+    sized.dispose();
+    // `exit` starts a new shell. The pause keeps a shell that cannot start from using the CPU.
+    await new Promise((r) => setTimeout(r, 500));
   }
 }
 

@@ -112,6 +112,8 @@ Host *.tab
   ForwardAgent no
   ForwardX11 no
   ServerAliveInterval 30
+  ServerAliveCountMax 40
+  ControlPath ~/.ssh/cm-%n
 EOF
 touch ~/.ssh/config && chmod 600 ~/.ssh/config
 # First, because ssh keeps the first value it finds: a "Host *" with ForwardAgent must not win for a borrowed computer.

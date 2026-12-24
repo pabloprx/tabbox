@@ -1,16 +1,28 @@
 # tabbox
 
-SSH into a browser tab.
+SSH into a browser tab, or into ten of them at once.
 
 Open a page on any computer with a desktop browser. That tab becomes a small Linux machine, and you `ssh` into it from
-anywhere. Nothing is installed on the computer that runs it: no Docker, no VM, no open port.
+anywhere. Nothing is installed on the computer that runs it: no Docker, no VM, no open port, no account.
 
 ```sh
 curl -fsSL https://your-site/setup | sh          # once, on the computer you type from (Node 22+)
-ssh tab-x7k2m9qh4d.tab                           # the name is on the page
+tabbox new ana                                   # a link for Ana, and: ssh ana-x7k2m9qh4d.tab
+seq 9 | tabbox map 'echo {} on $(hostname)'      # nine jobs, spread over every open tab
 ```
 
-`scp`, `sftp`, `ssh -L` and `ssh box 'command'` work, so scripts and coding agents can use it as a remote machine.
+![The page of a borrowed computer: how busy it is, and Pause](docs/shared.png)
+
+## What it is good for
+
+- **A machine for an agent to break.** `ssh box 'command'` is all it needs. When it makes a web app, `tabbox open box 3000`
+  shows it on your computer.
+- **Many small jobs.** Tests, conversions, scrapers, fuzzing: jobs that do not need each other. Two friends with the page
+  open double the speed.
+- **Help and teaching.** The other person opens a link and you are both on the same clean Linux in seconds.
+- **Linux on a computer where you cannot install anything.** Press **Use this computer** for a terminal in the page.
+
+It is not for big builds (see Numbers), for secrets, or for things that must stay up.
 
 ## Borrow a computer
 
@@ -24,18 +36,29 @@ code that works once: run it on the computer you type from.
 Add `cpus=8 mem=4096` to `tabbox new` for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
 stay free). One link is one tab. For more machines, copy more links: they can go to one computer or to several.
 
-## From scripts and agents
+The person who lends the computer sees how busy it is and with what, and can pause everything or stop it.
 
-`ssh <name>.tab 'command'` is plain SSH, so an agent needs nothing else.
+## All your tabs as one computer
 
 ```sh
-tabbox new ana cpus=4 mem=4096  # a link to open on the other computer, and the ssh command (ana-x7k2m9qh4d.tab)
-tabbox list                     # online / offline
-tabbox add <name> <code>        # get into a tab that shows a code
+tabbox list                      # online / offline
+tabbox each 'apk add -q flac'               # the same command on every tab
+tabbox push songs                           # copy a folder to every tab (not .git, node_modules, .env*, *.pem, *.key)
+ls songs/*.wav | tabbox map 'flac -s {}'    # one job per file
+tabbox pull songs                           # copy it back, to tabbox-out/<name>/songs
 ```
 
+`map` runs one job per line of input, one at a time per CPU, and prints the results in the order of the input. When a
+tab closes, its jobs go to another tab, so a job can run twice. It ends with an error if a job failed.
+
+## From scripts and agents
+
+`ssh <name>.tab 'command'` is plain SSH, so an agent needs nothing else. The first command leaves a connection open for
+5 minutes, and the next ones take about 50 ms plus the distance: 0.8 s from a
+laptop in Chile through the live site, where a new connection takes about 3 s.
+
 The setup puts `tabbox` in `~/.local/bin` if that folder exists; otherwise run `node ~/.ssh/tab-ssh.mjs`. On a site
-with a key, set `TABBOX_KEY`.
+with a key, set `TABBOX_KEY`. `tabbox help` lists every command.
 
 ## How it works
 
@@ -82,7 +105,8 @@ old links to stop working. There is also a limit per IP address: 120 connections
 `npm run dev` is the whole service in one process, so it also runs on your own server. Put HTTPS in front of it:
 browsers give a page the memory it needs only on HTTPS or localhost.
 
-`npm test` drives a real Chrome tab with the real `ssh` and `scp` (`BASE=https://...` tests a deployed site).
+`npm test` drives a real Chrome tab with the real `ssh` and `scp` (`BASE=https://...` tests a deployed site). `npm run
+test:cli` tests the `tabbox` command; it writes to `~/.ssh`, so run it on a throwaway machine.
 
 ## Limits
 
@@ -113,7 +137,8 @@ Compute, same server. "Small" is the setup a Durable Object can run (no JIT, 1 C
 | Shell loop, 200,000 turns (native: bash, others: ash) | 0.35 s | 5.5 s | 16 s |
 | Python loop, 3 million turns (in the real tab) | 0.07 s | 3.5 s | not measured |
 
-Two tabs on one computer ran two shell loops in 6.1 s; one loop alone took 5.9 s.
+Two tabs on one computer ran two shell loops in 6.1 s; one loop alone took 5.9 s. Six jobs with `tabbox map` took 5.9 s on
+two tabs of one CPU, and 10.2 s on one.
 
 That is why the Durable Object is the meeting point here and not the computer. If a 64-100 MB machine with no tab open
 is what you need, see [computerplease](https://github.com/southpolesteve/computerplease) and

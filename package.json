@@ -1,6 +1,6 @@
 {
   "name": "tabbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -8,9 +8,12 @@
     "build": "tsc -p . && vite build",
     "dev": "npm run build && wrangler dev --port 8790",
     "deploy": "npm run build && wrangler deploy",
-    "test": "node test/e2e.mjs"
+    "test": "node test/e2e.mjs",
+    "test:cli": "node test/cli.mjs"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "unkernel": "0.3.0-261208-e33fa0c"
   },
   "devDependencies": {

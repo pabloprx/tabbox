@@ -1,3 +1,4 @@
+@import "@xterm/xterm/css/xterm.css";
 :root {
   --bg: #f4f6f9; --text: #16202f; --dim: #5a6880; --line: #cfd7e3; --field: #fff;
   --ink: #1b2a41; --on-ink: #ffd27d; --good: #1d7a4c;
@@ -30,3 +31,13 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; margi
 dt { color: var(--dim); }
 dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #hostkey { font-family: var(--mono); font-size: 13px; }
+a { color: inherit; }
+.wide main { max-width: 64rem; padding-top: 32px; }
+.wide h1, .wide .lead { margin-bottom: 16px; }
+.wide .lead { font-size: 20px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+#terminal { height: min(60vh, 34rem); background: #0f1724; border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow: hidden; }
+#graph { display: flex; align-items: flex-end; gap: 2px; height: 96px; border-bottom: 1px solid var(--line); }
+#graph i { flex: 1; min-width: 1px; height: 2%; background: var(--ink); border-radius: 1px 1px 0 0; }
+details { margin-top: 32px; font-size: 14px; }
+summary { cursor: pointer; color: var(--dim); min-height: 44px; display: flex; align-items: center; }

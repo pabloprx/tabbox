@@ -15,11 +15,14 @@
   <section id="start" hidden>
     <p class="lead">SSH into a browser tab.</p>
     <button class="primary" id="here">Use this computer</button>
-    <h2>On the computer you type from, once</h2>
+    <h2>Set up the computer you type from</h2>
     <button class="copy" id="setupCmd"></button>
-    <h2>Link for another computer</h2>
-    <button class="copy" id="newCmd">tabbox new</button>
+    <h2>Borrow a computer</h2>
+    <button class="copy" id="newCmd">tabbox new ana</button>
     <p class="hint">The owner of that computer can read what you put in the tab.</p>
+    <h2>Use all of them at once</h2>
+    <button class="copy" id="mapCmd">seq 9 | tabbox map 'echo {} on $(hostname)'</button>
+    <p class="hint"><a href="https://github.com/pabloprx/tabbox">Source and docs</a></p>
   </section>
 
   <section id="consent" hidden>
@@ -39,18 +42,34 @@
 
   <section id="running" hidden>
     <p class="lead" id="state" role="status"></p>
-    <div id="add" hidden>
-      <p class="hint">Run this on your computer to get in. It works once.</p>
-      <button class="copy" id="addCmd"></button>
-    </div>
-    <button class="copy" id="sshCmd" hidden></button>
-    <dl id="facts" hidden>
-      <dt>Connections</dt><dd id="sessions">0</dd>
-      <dt>Size</dt><dd id="size2"></dd>
-      <dt>Host key</dt><dd id="hostkey"></dd>
-    </dl>
     <p id="note" class="hint"></p>
-    <button id="stop">Stop</button>
+    <div id="live" hidden>
+      <div id="graph" aria-hidden="true"></div>
+      <dl>
+        <dt>Processor</dt><dd id="load">0%</dd>
+        <dt>Memory</dt><dd id="memory"></dd>
+        <dt>Running</dt><dd id="programs">Nothing</dd>
+      </dl>
+    </div>
+    <div id="terminal" hidden></div>
+    <div id="add" hidden>
+      <h2>Get in from another computer</h2>
+      <button class="copy" id="addCmd"></button>
+      <p class="hint">Works once.</p>
+    </div>
+    <div class="row">
+      <button id="pause" hidden>Pause</button>
+      <button id="stop">Stop</button>
+    </div>
+    <details id="details" hidden>
+      <summary>Details</summary>
+      <button class="copy" id="sshCmd"></button>
+      <dl>
+        <dt>Connections</dt><dd id="sessions">0</dd>
+        <dt>Size</dt><dd id="size2"></dd>
+        <dt>Host key</dt><dd id="hostkey"></dd>
+      </dl>
+    </details>
   </section>
 </main>
 <script type="module" src="/src/main.ts"></script>
