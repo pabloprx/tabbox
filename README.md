@@ -1,47 +1,61 @@
 # tabbox
 
-SSH into a browser tab, or into ten of them at once.
+Your own cloud, made of devices you already own. Live: [tab.21minds.dev](https://tab.21minds.dev)
 
-Open a page on any computer with a desktop browser. That tab becomes a small Linux machine, and you `ssh` into it from
-anywhere. Nothing is installed on the computer that runs it: no Docker, no VM, no open port, no account.
+Open a link on a phone, a tablet or a laptop. Its browser tab becomes a small Linux machine, and you or your agent `ssh`
+into it. Nothing is installed on the device: no app, no Docker, no open port, no account.
+
+![A phone, a tablet, a laptop and a fridge that run jobs](public/og.png)
 
 ```sh
-curl -fsSL https://your-site/setup | sh          # once, on the computer you type from (Node 22+)
-tabbox new ana                                   # a link for Ana, and: ssh ana-x7k2m9qh4d.tab
-seq 9 | tabbox map 'echo {} on $(hostname)'      # nine jobs, spread over every open tab
+curl -fsSL https://tab.21minds.dev/setup | sh    # once, on the computer you type from (Node 22+)
+tabbox invite                                    # one link and a QR code: open it on every device you have
+seq 9 | tabbox map 'echo {} on $(hostname)'      # nine jobs, spread over all of them
 ```
 
-![The page of a borrowed computer: how busy it is, and Pause](docs/shared.png)
+For an agent, paste this: `Read https://tab.21minds.dev/agents.md and run my tests on my devices`
 
 ## What it is good for
 
-- **A machine for an agent to break.** `ssh box 'command'` is all it needs. When it makes a web app, `tabbox open box 3000`
-  shows it on your computer.
-- **Many small jobs.** Tests, conversions, scrapers, fuzzing: jobs that do not need each other. Two friends with the page
-  open double the speed.
+- **A machine for an agent to break.** `tabbox run 'command'` picks the least busy device. When the agent makes a web
+  app, `tabbox open <name> 3000` shows it on your computer.
+- **Many small jobs.** Tests, conversions, scrapers, fuzzing: jobs that do not need each other.
 - **Help and teaching.** The other person opens a link and you are both on the same clean Linux in seconds.
-- **Linux on a computer where you cannot install anything.** Press **Use this computer** for a terminal in the page.
+- **Linux where you cannot install anything.** Press **Try it in this tab** for a terminal in the page.
 
 It is not for big builds (see Numbers), for secrets, or for things that must stay up.
 
-## Borrow a computer
+## Your devices
+
+![Two devices, one of them busy](docs/cloud.png)
+
+`tabbox invite` always prints the same link. Each device that opens it gets a name of its own (`iphone-k3x9f2ma`) and
+keeps it. It also prints the address of the page above, which shows every device and how busy it is.
+
+That address holds a random id. Whoever has it can see your devices and add one. They cannot get into any of them: only
+your SSH key can. Phones and tablets give 512 MB, computers 2 GB. Change it with `tabbox invite cpus=2 mem=1024`.
+
+## Borrow a computer from somebody else
 
 1. `tabbox new` prints a link and an `ssh` command. (The setup above installs `tabbox`.)
 2. Send the link. The other person opens it and presses **Share this tab**.
 3. Run the `ssh` command. It ends when they close the tab.
 
-On a computer of your own, open the site and press **Use this computer**. The tab shows a `tabbox add` command with a
+On a computer of your own, open the site and press **Try it in this tab**. The tab shows a `tabbox add` command with a
 code that works once: run it on the computer you type from.
 
 Add `cpus=8 mem=4096` to `tabbox new` for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
-stay free). One link is one tab. For more machines, copy more links: they can go to one computer or to several.
+stay free). A link from `tabbox new` is for one tab.
 
 The person who lends the computer sees how busy it is and with what, and can pause everything or stop it.
 
-## All your tabs as one computer
+![The page of a shared device: how busy it is, and Pause](docs/shared.png)
+
+## All your devices as one computer
 
 ```sh
-tabbox list                      # online / offline
+tabbox list                                 # who is there, and how busy
+tabbox run 'uname -a'                       # on the least busy device
 tabbox each 'apk add -q flac'               # the same command on every tab
 tabbox push songs                           # copy a folder to every tab (not .git, node_modules, .env*, *.pem, *.key)
 ls songs/*.wav | tabbox map 'flac -s {}'    # one job per file
@@ -87,7 +101,7 @@ ssh ── ProxyCommand (small Node script) ──wss──► Durable Object �
 
 ```sh
 npm install
-curl -fsSLo public/alpine.erofs https://github.com/pithings/unkernel/releases/download/v0.3.0-261208-e33fa0c/alpine.erofs
+curl -fsSLo public/alpine.erofs https://github.com/pithings/unkernel/releases/download/v0.3.0-261211-8c60aa6/alpine.erofs
 npm run dev                                   # http://localhost:8790, no account
 npx wrangler login && npm run deploy          # your Cloudflare account
 ```
@@ -98,6 +112,9 @@ network proxy (ports 80, 443 and 9418). With one, only the links you make work:
 ```sh
 npx wrangler secret put ACCESS_KEY            # 16 to 64 characters, a-z and 0-9
 ```
+
+To let people without the key share tabs too, set `OPEN` to `"1"` in `wrangler.jsonc`, as the live site does. Their
+machines reach only package sites and GitHub. Set it to `"0"` for a private site.
 
 Then open `https://your-site/#key=<the key>` once in your browser. The key goes into your links, so change it if you want
 old links to stop working. There is also a limit per IP address: 120 connections and 3,000 requests a minute.

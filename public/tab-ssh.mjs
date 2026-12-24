@@ -4,19 +4,21 @@
 // Also the `tabbox` command (see HELP).
 import { execFileSync, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-const HELP = `tabbox new [label] [cpus=8] [mem=4096]   a link to open on another computer
-tabbox add <name> <code>                 get into a tab that shows a code
-tabbox list                              your tabs, and which are online
-tabbox open <name> <port>                see a server in the tab on this computer
-tabbox push [folder]                     copy a folder to every online tab
-tabbox pull <path>                       copy it back from every online tab, to tabbox-out/<name>/
-tabbox each <command>                    run a command on every online tab
-tabbox map <command with {}>             one job per line of input, spread over the online tabs
-ssh <name>.tab [command]                 a shell, or one command`;
+const HELP = `tabbox invite [cpus=4] [mem=2048]   a link and a QR code: open it on any device to add it
+tabbox list                        your devices, and how busy they are
+tabbox run [command]               run it on the least busy device (no command: a shell)
+tabbox map <command with {}>       one job per line of input, spread over all devices
+tabbox each <command>              run a command on every device
+tabbox push [folder]               copy a folder to every device
+tabbox pull <path>                 copy it back, to tabbox-out/<name>/
+tabbox open <name> <port>          see a server of the device on this computer
+tabbox new [label]                 a link for one device of another person, outside your cloud
+tabbox add <name> <code>           get into a tab that shows a code
+ssh <name>.tab [command]           a shell, or one command`;
 const base = process.env.TABBOX_URL ?? "https://TABBOX";
 const [cmd, ...rest] = process.argv.slice(2);
 const made = `${homedir()}/.ssh/tabbox.names`;
@@ -27,11 +29,29 @@ function siteKey() {
 }
 const fail = (why, code = 1) => { console.error(`tabbox: ${why}`); process.exit(code); };
 const pubKey = () => { try { return readFileSync(`${homedir()}/.ssh/tabbox_ed25519.pub`, "utf8").split(" ")[1].trim(); } catch { fail(`no key yet: curl -fsSL ${base}/setup | sh`); } };
+const random = (n) => Array.from({ length: n }, () => "abcdefghijkmnpqrstuvwxyz23456789"[randomInt(32)]).join("");
+const poolFile = `${homedir()}/.ssh/tabbox.pool`;
+/** The id of this person's cloud. Whoever has it can see the devices and add one, not get into them. */
+const pool = () => { try { return readFileSync(poolFile, "utf8").trim(); } catch { return ""; } };
 const remember = (box) => appendFileSync(made, `${box}\n`);
+if (cmd === "invite") {
+  if (rest.some((m) => !/^(cpus|mem)=\d+$/.test(m))) fail("usage: tabbox invite [cpus=4] [mem=2048]", 2);
+  const pub = pubKey().replaceAll("+", "-").replaceAll("/", "_"), key = siteKey();
+  if (!(await fetch(`${base}/access/${key ?? ""}`)).ok) fail("this site needs a key: set TABBOX_KEY");
+  if (!pool()) writeFileSync(poolFile, random(24), { mode: 0o600 });
+  const link = `${base}/#${[`pool=${pool()}`, `pub=${pub}`, ...(key ? [`key=${key}`] : []), ...rest].join("&")}`;
+  if (process.stdout.isTTY) {
+    const qr = await fetch(`${base}/qr`, { method: "POST", body: link }).then((r) => (r.ok ? r.text() : ""));
+    // Dark on light, whatever the colors of the terminal: phones do not read the reverse.
+    console.log(qr.split("\n").map((l) => `\x1b[38;5;16;48;5;231m${l}\x1b[0m`).join("\n"));
+  }
+  console.log(`${link}\nWatch your devices: ${base}/#cloud=${pool()}`);
+  process.exit(0);
+}
 if (cmd === "new") {
   const label = rest.find((a) => !a.includes("=")) ?? "tab", more = rest.filter((a) => a.includes("="));
   if (!/^[a-z0-9][a-z0-9-]{0,30}$/.test(label) || rest.length > more.length + 1 || more.some((m) => !/^(cpus|mem)=\d+$/.test(m))) fail("usage: tabbox new [label] [cpus=8] [mem=4096]", 2);
-  const box = `${label}-${Array.from({ length: 10 }, () => "abcdefghijkmnpqrstuvwxyz23456789"[randomInt(32)]).join("")}`;
+  const box = `${label}-${random(10)}`;
   const pub = pubKey().replaceAll("+", "-").replaceAll("/", "_"), key = siteKey();
   if (!(await fetch(`${base}/access/${key ?? ""}`)).ok) fail("this site needs a key: set TABBOX_KEY");
   remember(box);
@@ -56,8 +76,13 @@ if (cmd === "add") {
 }
 const isOnline = async (n) => (await (await fetch(`${base}/box/${n}`)).json()).online;
 const mine = () => { try { return [...new Set(readFileSync(made, "utf8").split("\n").filter(Boolean))].slice(-50); } catch { return []; } };
-const status = () => Promise.all(mine().map(async (name) => ({ name, on: await isOnline(name) })));
-const online = async () => { const l = (await status()).filter((b) => b.on).map((b) => b.name); return l.length ? l : fail("no tab is online"); };
+/** The devices of the cloud, then the single tabs. */
+const status = async () => {
+  const cloud = pool() ? await (await fetch(`${base}/pool/${pool()}`)).json() : [], known = new Set(cloud.map((d) => d.name));
+  const single = await Promise.all(mine().filter((n) => !known.has(n)).map(async (name) => ({ name, on: await isOnline(name) })));
+  return [...cloud.map((d) => ({ ...d, on: true })), ...single];
+};
+const online = async () => { const l = (await status()).filter((b) => b.on).map((b) => b.name); return l.length ? l : fail("no device is online. Add one: tabbox invite"); };
 const quote = (a) => `'${a.replaceAll("'", `'\\''`)}'`;
 /** Run a command in a tab. Resolves with the exit code (255: the connection failed) and what it printed. */
 const inTab = (n, command, { input, onLine } = {}) => new Promise((done) => {
@@ -69,8 +94,17 @@ const inTab = (n, command, { input, onLine } = {}) => new Promise((done) => {
   p.on("close", (code) => done({ code: code ?? 255, out: Buffer.concat(out), err: Buffer.concat(err) }));
 });
 if (cmd === "list") {
-  for (const b of await status()) console.log(`${b.on ? "online " : "offline"} ${b.name}.tab`);
+  const all = await status();
+  if (!all.length) fail("no devices yet. Add one: tabbox invite");
+  for (const b of all) console.log(`${b.on ? "online " : "offline"} ${`${b.name}.tab`.padEnd(28)}${b.kind ? ` ${b.cpus} CPU${b.cpus > 1 ? "s" : ""}, ${b.memory} MB, ${Math.round(b.load * 100)}% busy` : ""}`.trimEnd());
   process.exit(0);
+}
+if (cmd === "run") {
+  const on = (await status()).filter((b) => b.on).sort((a, b) => (a.load ?? 0) - (b.load ?? 0) || (b.cpus ?? 1) - (a.cpus ?? 1));
+  if (!on.length) fail("no device is online. Add one: tabbox invite");
+  console.error(`tabbox: on ${on[0].name}`);
+  const p = spawn("ssh", ["-o", "LogLevel=ERROR", `${on[0].name}.tab`, ...(rest.length ? [rest.join(" ")] : [])], { stdio: "inherit" });
+  process.exit(await new Promise((r) => p.on("close", (c) => r(c ?? 255))));
 }
 if (cmd === "open") {
   const n = (rest[0] ?? "").replace(/\.tab$/, ""), port = Number(rest[1]);

@@ -8,6 +8,9 @@ const BUFFER = 128; // packets a client may send per stream before it needs a CO
 const MAX_STREAMS = 64;
 const ALLOWED_PORTS = new Set([80, 443, 9418]); // http, https, git
 
+/** Where a machine may go on a site that is open to everybody: enough to install things, no open proxy. */
+const PACKAGES = /^(dl-cdn\.alpinelinux\.org|pypi\.org|files\.pythonhosted\.org|github\.com|(codeload|api|objects|raw|release-assets)\.github(usercontent)?\.com|proxy\.golang\.org|(static\.|index\.)?crates\.io)$/;
+
 function packet(type: number, id: number, payload?: Uint8Array): Uint8Array {
   const b = new Uint8Array(5 + (payload?.length ?? 0));
   b[0] = type;
@@ -27,7 +30,7 @@ function blockedHost(h: string): boolean {
   return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
 }
 
-export function wisp(ws: WebSocket) {
+export function wisp(ws: WebSocket, all: boolean) {
   const streams = new Map<number, { w: WritableStreamDefaultWriter<Uint8Array>; sock: Socket; sent: number }>();
   const send = (b: Uint8Array) => { try { ws.send(b); } catch {} };
   const close = (id: number, reason: number) => {
@@ -51,7 +54,7 @@ export function wisp(ws: WebSocket) {
     const type = b[0], id = new DataView(b.buffer, b.byteOffset).getUint32(1, true), body = b.subarray(5);
     if (type === CONNECT) {
       const port = body[1] | (body[2] << 8), host = new TextDecoder().decode(body.subarray(3));
-      if (body[0] !== 1 || !ALLOWED_PORTS.has(port) || blockedHost(host) || streams.size >= MAX_STREAMS) {
+      if (body[0] !== 1 || !ALLOWED_PORTS.has(port) || blockedHost(host) || !(all || PACKAGES.test(host.toLowerCase())) || streams.size >= MAX_STREAMS) {
         return send(packet(CLOSE, id, new Uint8Array([0x48]))); // blocked by the proxy
       }
       let sock: Socket;

@@ -1,4 +1,5 @@
 // End to end: a real Chrome tab, the real ssh and scp. BASE=https://... tests a deployed site; default: wrangler dev.
+// PART=a, b or c runs one third, so the three can run at the same time (each with its own PORT).
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -10,7 +11,8 @@ import { chromium } from "playwright-core";
 
 const run = promisify(execFile);
 const dir = mkdtempSync(join(tmpdir(), "tabbox-"));
-const BASE = process.env.BASE ?? "http://localhost:8790";
+const PORT = process.env.PORT ?? "8790", BASE = process.env.BASE ?? `http://localhost:${PORT}`;
+const part = (p) => !process.env.PART || process.env.PART === p;
 // The site's ACCESS_KEY. Local runs always use one, so the lock is tested too.
 const KEY = process.env.KEY ?? randomBytes(12).toString("hex");
 const children = [];
@@ -18,7 +20,7 @@ const cleanup = () => children.forEach((c) => { try { process.kill(-c.pid); } ca
 process.on("exit", cleanup);
 
 if (!process.env.BASE) {
-  children.push(spawn("npx", ["wrangler", "dev", "--port", "8790", "--var", `ACCESS_KEY:${KEY}`], { detached: true, stdio: ["ignore", "ignore", "inherit"] }));
+  children.push(spawn("npx", ["wrangler", "dev", "--port", PORT, "--inspector-port", String(+PORT + 1000), "--persist-to", join(dir, "state"), "--var", `ACCESS_KEY:${KEY}`, "--var", "OPEN:0"], { detached: true, stdio: ["ignore", "ignore", "inherit"] }));
   for (let i = 0; !(await fetch(BASE).then((r) => r.ok, () => false)); i++) { assert(i < 60, "wrangler dev did not start"); await new Promise((r) => setTimeout(r, 500)); }
 }
 for (const k of ["good", "bad"]) execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, k)]);
@@ -49,6 +51,7 @@ try {
   assert(await page.isVisible("#share"), "a stranger's link must ask first");
   await step("first start (download, boot, install sshd)", async () => { await page.click("#share"); await open(); return page.textContent("#hostkey"); });
   await step("ssh uname", () => ssh("uname -srm; id -un"));
+  if (part("a")) {
   await step("only the key of the link was installed", async () => assert.equal(await ssh("cut -d' ' -f2 /root/.ssh/authorized_keys | tr +/ -_"), pubOf("good")));
   await step("ssh true x5, one by one", async () => { for (let i = 0; i < 5; i++) await ssh("true"); });
   await step("8 sessions at once", async () => assert.deepEqual(await Promise.all([...Array(8).keys()].map((i) => ssh(`echo ${i}`))), [...Array(8).keys()].map(String)));
@@ -101,6 +104,8 @@ try {
     await other.close();
     assert.equal(await ssh("echo still"), "still");
   });
+  }
+  if (part("b")) {
   await step("npm: add a package and run it", () => ssh("apk add -q nodejs npm && mkdir -p /root/app && cd /root/app && npm init -y >/dev/null && npm install --no-fund --no-audit express >/dev/null && node -e 'console.log(\"express\", require(\"express/package.json\").version)'"));
   await step("a second tab on the same computer, both work at once", async () => {
     const two = `${name}-2`, other = await context.newPage();
@@ -114,6 +119,8 @@ try {
     await other.close();
     return `one job ${one} s, two jobs in two tabs ${both} s`;
   });
+  }
+  if (part("c")) {
   await step("CLI: new, open the link, list, ssh", async () => {
     const [url, cmd] = (await cli("new", "laptop", "cpus=1", "mem=512")).split("\n"), n = cmd.match(/^ssh (laptop-\w{10})\.tab$/)[1];
     const other = await (await browser.newContext()).newPage();
@@ -141,6 +148,7 @@ try {
     assert.equal(await ssh("hostname", "good", n), n);
     await other.close();
   });
+  }
   await ssh("echo kept > /root/kept; sync");
   await step("reload: starts alone, same host key, same files", async () => { await page.reload(); await open(); assert.equal(await ssh("cat /root/kept"), "kept"); });
   const long = ssh("echo in; sleep 60").then(() => "ended", (e) => e.stderr || "ended");

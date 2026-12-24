@@ -3,32 +3,115 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>tabbox</title>
-<meta name="description" content="SSH into a browser tab.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231b2a41'/><path d='M4 5l3 3-3 3M8.5 11H12' stroke='%23ffd27d' stroke-width='1.6' fill='none'/></svg>">
+<title>tabbox: you already own a cloud</title>
+<meta name="description" content="Open a link on your phone, tablet or old laptop. Its browser tab becomes a Linux machine for your agent. Nothing to install on it.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="You already own a cloud">
+<meta property="og:description" content="Open a link on your phone, tablet or old laptop. Its browser tab becomes a Linux machine for your agent.">
+<meta property="og:image" content="https://tab.21minds.dev/og.png">
+<meta property="og:url" content="https://tab.21minds.dev/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23000'/><rect x='2' y='3' width='7' height='10' rx='1.6' fill='%2364d2ff'/><rect x='10' y='6' width='4' height='7' rx='1.2' fill='%23ffd60a'/></svg>">
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
-<main>
-  <h1><a href="/">tabbox</a></h1>
 
-  <section id="start" hidden>
-    <p class="lead">SSH into a browser tab.</p>
-    <button class="primary" id="here">Use this computer</button>
-    <h2>Set up the computer you type from</h2>
-    <button class="copy" id="setupCmd"></button>
-    <h2>Borrow a computer</h2>
-    <button class="copy" id="newCmd">tabbox new ana</button>
-    <p class="hint">The owner of that computer can read what you put in the tab.</p>
-    <h2>Use all of them at once</h2>
-    <button class="copy" id="mapCmd">seq 9 | tabbox map 'echo {} on $(hostname)'</button>
-    <p class="hint"><a href="https://github.com/pabloprx/tabbox">Source and docs</a></p>
+<div id="start" hidden>
+  <header class="bar">
+    <a class="logo" href="/">tabbox</a>
+    <nav>
+      <a href="#agents">Agents</a>
+      <a href="#limits">Limits</a>
+      <a href="https://github.com/pabloprx/tabbox">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <div class="pitch">
+      <h1>You already own a cloud.</h1>
+      <p>Your phone. The iPad on the shelf. Last year's laptop. Open a link on each one, and its browser tab becomes a Linux machine for your agent.</p>
+      <div class="cta">
+        <button class="primary" id="here">Try it in this tab</button>
+        <a class="button" href="#setup">Connect my devices</a>
+      </div>
+    </div>
+    <div class="stage" id="stage" role="img" aria-label="A phone, a tablet, a laptop and a fridge share the jobs of one command">
+      <div class="dev fridge" data-c="purple"><i class="door"></i><i class="door low"></i><div class="screen"><b></b><span></span></div></div>
+      <div class="dev laptop" data-c="green"><div class="screen"><b></b><span></span></div><i class="base"></i></div>
+      <div class="dev tablet" data-c="yellow"><div class="screen"><b></b><span></span></div></div>
+      <div class="dev phone" data-c="blue"><div class="screen"><i class="island"></i><b></b><span></span></div></div>
+      <div class="term" id="term"><p class="typed">ls tests/* | tabbox map 'python3 {}'</p><div id="lines"></div></div>
+    </div>
   </section>
 
+  <section class="how" id="setup">
+    <h2>One link.<br><span class="in">Every screen you have.</span></h2>
+    <ol>
+      <li>
+        <h3>On the computer you type from</h3>
+        <button class="copy" id="setupCmd"></button>
+        <button class="copy" id="inviteCmd">tabbox invite</button>
+        <p>It prints a QR code. Needs Node 22.</p>
+      </li>
+      <li>
+        <h3>On every other device</h3>
+        <div class="card">
+          <p>The owner of this link wants to use this device privately</p>
+          <span class="button primary">Share this device</span>
+        </div>
+        <p>Scan, then share. No app, no account.</p>
+      </li>
+      <li>
+        <h3>Now they are one computer</h3>
+        <button class="copy" id="mapCmd">seq 9 | tabbox map 'echo {} on $(hostname)'</button>
+        <pre class="out"><i class="blue">1 on iphone-k3x9f2ma</i>
+<i class="yellow">2 on ipad-t7bq4wne</i>
+<i class="green">3 on mac-h5r8cz2p</i>
+<i class="blue">4 on iphone-k3x9f2ma</i></pre>
+        <p>Close a tab, and its jobs move to another device.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="agents" id="agents">
+    <h2>Your agent already knows <span class="nb">how to use it.</span></h2>
+    <div class="two">
+      <div>
+        <p class="big">Every device is plain <code>ssh</code>. Paste this to Claude Code, Codex, or whatever you run:</p>
+        <button class="copy tall" id="agentCmd"></button>
+      </div>
+      <ul class="uses">
+        <li><b>Let it break things.</b> A fresh Linux with root, away from your files.</li>
+        <li><b>Run the small jobs at once.</b> Tests, scrapers, conversions, fuzzing.</li>
+        <li><b>See what it made.</b> <code>tabbox open iphone-k3x9f2ma 3000</code> shows its server on your computer.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="limits" id="limits">
+    <h2>It is a browser tab.<br><span class="in">Know what that means.</span></h2>
+    <dl>
+      <div><dt>Slower than the chip</dt><dd id="slow">Programs are translated in the browser. Python runs about 15 times slower than directly on the same Mac. Many small jobs are fine. Big builds are not.</dd></div>
+      <div><dt>Keep the tab open</dt><dd>A locked phone stops working. The page keeps the screen on, and stops at 20% battery where the browser tells it.</dd></div>
+      <div><dt>The device is safe from you</dt><dd>The machine cannot see its files, its other tabs or its network. Whoever holds the device can pause or stop it.</dd></div>
+      <div><dt>You are not safe from the device</dt><dd>SSH is encrypted all the way to the tab, but its owner can read what is inside. No passwords or keys on a borrowed one.</dd></div>
+      <div><dt>This site is a free demo</dt><dd>Machines here reach package sites and GitHub, not the whole internet. <a href="https://github.com/pabloprx/tabbox#run-your-own">Run your own</a> for that.</dd></div>
+    </dl>
+  </section>
+
+  <footer>
+    <h2>Put an agent on the fridge.</h2>
+    <p>We have not tested a fridge. <a href="https://github.com/pabloprx/tabbox/issues">Be the first.</a></p>
+  </footer>
+</div>
+
+<main class="app" id="app" hidden>
+  <a class="logo" href="/">tabbox</a>
+
   <section id="consent" hidden>
-    <p class="lead">The person who sent you this link wants to use this tab privately</p>
+    <h1>The owner of this link wants to use <span id="what">this tab</span> privately</h1>
     <ul class="facts">
-      <li>They get a Linux machine inside this tab. It uses the power of this computer: up to <span id="size"></span>.</li>
+      <li>They get a Linux machine inside this tab. It uses up to <span id="size"></span>.</li>
       <li>They cannot see your files, your other tabs or your network.</li>
       <li>It stops when you close the tab.</li>
     </ul>
@@ -36,12 +119,18 @@
   </section>
 
   <section id="private" hidden>
-    <p class="lead">This site is private</p>
+    <h1>This site is private</h1>
     <p class="hint">Open the link you got, or <a href="https://github.com/pabloprx/tabbox">run your own</a>.</p>
   </section>
 
+  <section id="cloud" hidden>
+    <h1 id="total"></h1>
+    <p id="cloudNote" class="hint"></p>
+    <div id="devices"></div>
+  </section>
+
   <section id="running" hidden>
-    <p class="lead" id="state" role="status"></p>
+    <h1 id="state" role="status"></h1>
     <p id="note" class="hint"></p>
     <div id="live" hidden>
       <div id="graph" aria-hidden="true"></div>

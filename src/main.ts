@@ -1,8 +1,9 @@
 // The tab side: boots Linux (unkernel), starts sshd in it, and joins relay clients to sshd.
+import { front } from "./front.ts";
 import { checkSupport, createKernel, type GuestSocket, type KernelHandle } from "unkernel";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const show = (id: string) => { for (const s of ["start", "consent", "running", "private"]) $(s).hidden = s !== id; };
+const show = (id: string) => { for (const s of ["start", "consent", "running", "private", "cloud"]) $(s).hidden = s !== id; $("app").hidden = id === "start"; };
 const store = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} },
@@ -15,14 +16,24 @@ const args = new URLSearchParams(location.hash.slice(1));
 // A site with an ACCESS_KEY: the key comes in the link. The owner opens /#key=... once and it stays in this browser.
 const key = validKey(args.get("key")) || validKey(store.get("key"));
 const cores = navigator.hardwareConcurrency || 2;
+const kind = (() => {
+  const ua = navigator.userAgent, touch = navigator.maxTouchPoints > 1;
+  if (/FamilyHub/i.test(ua)) return "fridge";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && touch)) return "ipad";
+  if (/iPhone/.test(ua)) return "iphone";
+  if (/Tizen|Web0S|SMART-TV|BRAVIA|\bTV\b/i.test(ua)) return "tv";
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? "android" : "tablet";
+  return /CrOS/.test(ua) ? "chromebook" : /Macintosh/.test(ua) ? "mac" : /Windows/.test(ua) ? "windows" : /Linux/.test(ua) ? "linux" : "device";
+})();
+const small = ["iphone", "ipad", "android", "tablet", "tv", "fridge"].includes(kind);
 // Leave two cores for the owner of the computer.
 const cpus = Math.max(1, Math.min(8, Number(args.get("cpus")) || 4, Math.max(1, cores - 2)));
 // At most half of the computer's memory.
 const half = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) * 512;
-const memoryMiB = Math.max(256, Math.min(8192, half, Number(args.get("mem")) || 2048));
+const memoryMiB = Math.max(256, Math.min(small ? 1024 : 8192, half, Number(args.get("mem")) || (small ? 512 : 2048)));
 const size = `${cpus} CPU${cpus > 1 ? "s" : ""}, ${memoryMiB >= 1024 ? `${+(memoryMiB / 1024).toFixed(1)} GB` : `${memoryMiB} MB`} of memory`;
 
-for (const id of ["setupCmd", "newCmd", "mapCmd", "addCmd", "sshCmd"]) copyButton($(id));
+for (const id of ["setupCmd", "inviteCmd", "mapCmd", "agentCmd", "addCmd", "sshCmd"]) copyButton($(id));
 function copyButton(b: HTMLElement) {
   b.onclick = async () => {
     await navigator.clipboard.writeText(b.dataset.text ?? b.textContent ?? "").catch(() => {});
@@ -35,9 +46,11 @@ function copyButton(b: HTMLElement) {
 function start() {
   show("start");
   $("setupCmd").textContent = `curl -fsSL ${location.origin}/setup | sh`;
+  $("agentCmd").textContent = `Read ${location.origin}/agents.md and run my tests on my devices`;
+  front($("stage"));
   // No SSH key in the link: the tab shows a code, and the computer that has it gets in (see addKey).
   $("here").onclick = () => {
-    const name = `tab-${random(10)}`;
+    const name = `${kind}-${random(8)}`;
     history.pushState(null, "", `/#${new URLSearchParams({ name, ...(key && { key }) })}`);
     run(name, "");
   };
@@ -61,6 +74,7 @@ async function stop(why: string, note = "") {
   stopped = true;
   for (const id of ["live", "terminal", "details", "add", "pause", "stop"]) $(id).hidden = true;
   relay?.close();
+  cable?.close();
   say(why, note);
   document.title = "tabbox";
   clearInterval(sampling);
@@ -77,7 +91,7 @@ const SSHD = `set -e
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p -m 700 /root/.ssh /run/sshd /var/empty
 grep -q '/community$' /etc/apk/repositories || sed -n 's|/main$|/community|p' /etc/apk/repositories >> /etc/apk/repositories
-grep -qs '^registry=' /root/.npmrc || echo 'registry=http://npm.tabbox/' >> /root/.npmrc
+grep -qs '^registry=' /root/.npmrc || printf 'registry=http://npm.tabbox/\\nupdate-notifier=false\\naudit=false\\nfund=false\\n' >> /root/.npmrc
 umask 077; key=$(cat); touch /root/.ssh/authorized_keys
 [ -z "$key" ] || echo "$key" > /root/.ssh/authorized_keys
 sed -i 's/^root:[!*]*:/root:*:/' /etc/shadow
@@ -134,10 +148,11 @@ async function run(name: string, pub: string) {
     $("size2").textContent = size;
     $("sshCmd").textContent = $("sshCmd").dataset.text = `ssh ${name}.tab`;
     connectRelay(name);
+    if (pool) join(name);
     keepAwake();
     if (pub) {
       $("pause").hidden = canPause !== "pause";
-      await watch(k);
+      await watch(k, name);
     }
   } catch (e) {
     stop("Could not start", (e as Error).message);
@@ -235,10 +250,10 @@ function connectRelay(name: string) {
 // --- What the page shows while it runs ----------------------------------------------------------------------------
 let sampling = 0;
 let paused = false;
-const shared = args.get("pub") ? "This tab is shared" : "Linux in this tab";
+const shared = args.get("pub") ? (args.get("pool") ? "This device is shared" : "This tab is shared") : "Linux in this tab";
 
 /** For the owner of a borrowed computer: how busy it is and with what, and a way to pause it. */
-async function watch(k: KernelHandle) {
+async function watch(k: KernelHandle, name: string) {
   $("pause").onclick = async () => {
     paused = !paused;
     await k.exec("sh", ["-c", `echo ${paused ? 1 : 0} > /sys/fs/cgroup/ssh/cgroup.freeze`], { user: "root" });
@@ -253,7 +268,7 @@ async function watch(k: KernelHandle) {
   let waiting = false, buf = "", self = "";
   let last: { total: number; busy: number; cpu: Map<string, number> } | null = null;
   // Asks only while somebody can see it.
-  const sample = () => { if (!waiting && !document.hidden && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
+  const sample = () => { if (!waiting && (pool || !document.hidden) && !stopped) { waiting = true; ask.write(nl).catch(() => {}); } };
   sampling = window.setInterval(sample, 1000);
   $("live").hidden = false;
 
@@ -279,6 +294,7 @@ async function watch(k: KernelHandle) {
       bars.append(bar);
       $("load").textContent = `${Math.round(load * 100)}% of ${cpus} CPU${cpus > 1 ? "s" : ""}`;
       $("programs").textContent = top.length ? top.map(([n]) => n).join(", ") : load > 0.1 ? "Short commands" : "Nothing";
+      if (pool) tell(name, load, load > 0.02 ? top.map(([n]) => n).join(", ") : "");
     }
     last = now;
     const mem = (k: string) => Number(lines.find((l) => l.startsWith(k))?.match(/\d+/)?.[0]) / 1024;
@@ -306,7 +322,7 @@ async function terminal(k: KernelHandle) {
   document.body.classList.add("wide");
   $("terminal").hidden = false;
   const css = getComputedStyle(document.documentElement);
-  const t = new Terminal({ fontFamily: css.getPropertyValue("--mono"), fontSize: 14, cursorBlink: true, theme: { background: "#0f1724", foreground: "#e8edf5", cursor: "#ffd27d", selectionBackground: "#2b3a52" } });
+  const t = new Terminal({ fontFamily: css.getPropertyValue("--mono"), fontSize: 14, cursorBlink: true, theme: { background: "#000000", foreground: "#f5f5f5", cursor: "#64d2ff", selectionBackground: "#333333" } });
   const fit = new FitAddon();
   t.loadAddon(fit);
   t.open($("terminal"));
@@ -342,8 +358,70 @@ addEventListener("pagehide", () => { vm?.sync({ timeout: 1000 }).catch(() => {})
 addEventListener("hashchange", () => location.reload());
 addEventListener("popstate", () => location.reload());
 
-const name = args.get("name"), pub = (args.get("pub") ?? "").replaceAll("-", "+").replaceAll("_", "/");
+/** A link that adds this device to a cloud: it takes a name of its own, and keeps it. */
+function pooled(id: string) {
+  const old = store.get(`pool:${id}`);
+  if (old) return old;
+  const n = `${kind}-${random(8)}`;
+  store.set(`pool:${id}`, n);
+  return n;
+}
+const validPool = (s: string | null) => (s && /^[a-z0-9]{20,40}$/.test(s) ? s : "");
+const pool = validPool(args.get("pool"));
+let cable: WebSocket | null = null;
+let lastTold = "";
+/** Tells the cloud that this device is here, and how busy it is. */
+function join(name: string) {
+  const ws = (cable = new WebSocket(`${wsOrigin}/pool/${pool}/join`));
+  const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
+  ws.onopen = () => { lastTold = ""; tell(name, 0, ""); };
+  ws.onclose = () => { clearInterval(ping); if (!stopped) setTimeout(() => !stopped && join(name), 2000); };
+}
+function tell(name: string, load: number, running: string) {
+  // Steps of 5%: an idle device says nothing, so the server can sleep.
+  const s = JSON.stringify({ name, kind, cpus, memory: memoryMiB, load: Math.round(load * 20) / 20, running });
+  if (s !== lastTold && cable?.readyState === WebSocket.OPEN) { lastTold = s; cable.send(s); }
+}
+
+const COLORS = ["blue", "yellow", "green", "purple", "pink"];
+/** The owner's view: every device, filled as far as it is busy. */
+function cloud(id: string) {
+  show("cloud");
+  document.body.classList.add("wide");
+  const nodes = new Map<string, HTMLElement>();
+  const draw = (all: { name: string; kind: string; cpus: number; memory: number; load: number; running: string }[]) => {
+    const n = all.reduce((a, d) => a + d.cpus, 0);
+    $("total").textContent = all.length ? `${all.length} device${all.length > 1 ? "s" : ""}, ${n} CPU${n > 1 ? "s" : ""}` : "No devices";
+    $("cloudNote").textContent = all.length ? "" : "Run tabbox invite and open the link on a device.";
+    for (const [k, el] of nodes) if (!all.some((d) => d.name === k)) { el.remove(); nodes.delete(k); }
+    for (const d of all) {
+      let el = nodes.get(d.name);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "node";
+        el.innerHTML = `<i class="fill"></i>${["", "dark"].map((c) => `<div class="text ${c}"${c && ' aria-hidden="true"'}><b></b><small></small><span></span></div>`).join("")}`;
+        const used = [...nodes.values()].map((x) => x.dataset.c);
+        const c = (el.dataset.c = COLORS.find((x) => !used.includes(x)) ?? COLORS[nodes.size % COLORS.length]);
+        el.style.setProperty("--c", `var(--${c})`);
+        nodes.set(d.name, el);
+        $("devices").append(el);
+      }
+      el.style.setProperty("--load", String(d.load));
+      for (const b of el.querySelectorAll("b")) b.textContent = d.kind;
+      for (const b of el.querySelectorAll("small")) b.textContent = `${d.name.split("-").pop()}, ${d.cpus} CPU${d.cpus > 1 ? "s" : ""}`;
+      for (const b of el.querySelectorAll("span")) b.textContent = d.running;
+    }
+  };
+  (function watch() {
+    const ws = new WebSocket(`${wsOrigin}/pool/${id}/watch`), ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 45_000);
+    ws.onmessage = (e) => { if (e.data !== "pong") draw(JSON.parse(e.data)); };
+    ws.onclose = () => { clearInterval(ping); $("cloudNote").textContent = "Reconnecting"; setTimeout(watch, 2000); };
+  })();
+}
+
+const name = pool && args.get("pub") ? pooled(pool) : args.get("name"), pub = (args.get("pub") ?? "").replaceAll("-", "+").replaceAll("_", "/");
 if (name && /^[a-z0-9][a-z0-9-]{7,47}$/.test(name) && (!pub || validPub(pub))) open(name, pub);
+else if (validPool(args.get("cloud"))) cloud(args.get("cloud")!);
 else home();
 
 function siteOpen() { return fetch(`/access/${key}`).then((r) => r.ok, () => false); }
@@ -358,6 +436,7 @@ async function open(name: string, pub: string) {
   if (before === location.hash) return run(name, pub);
   show("consent");
   $("size").textContent = size;
+  if (pool) { $("what").textContent = "this device"; $("share").textContent = "Share this device"; }
   $("share").onclick = () => run(name, pub);
 }
 

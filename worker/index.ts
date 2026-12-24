@@ -1,15 +1,19 @@
 // tabbox server: static page + one Durable Object per box that joins `ssh` clients to the tab that runs it.
 // Linux never runs here. The relay only sees SSH ciphertext: the keys live in the tab and in the client.
 import { DurableObject } from "cloudflare:workers";
+import { renderUnicodeCompact } from "uqr";
 import { wisp } from "./wisp.ts";
 
 interface Env {
   ASSETS: Fetcher;
   BOX: DurableObjectNamespace<Box>;
+  POOL: DurableObjectNamespace<Pool>;
   SOCKETS: RateLimit;
   REQUESTS: RateLimit;
   /** Optional secret. Set: only people with it (it travels in the links) can share a tab or use the network proxy. */
   ACCESS_KEY?: string;
+  /** "1": people without the key can share tabs too, but their machines reach only package sites and GitHub (see wisp.ts). */
+  OPEN?: string;
 }
 
 // Tab <-> relay frames: [client id u32 LE][type u8][payload]. Client <-> relay: raw SSH bytes.
@@ -92,6 +96,43 @@ export class Box extends DurableObject<Env> {
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
 }
 
+type Device = { name: string; kind: string; cpus: number; memory: number; load: number; running: string };
+const line = (v: unknown, n: number) => String(v ?? "").replace(/[^\w .,+-]/g, "").slice(0, n);
+
+/** One person's devices. A device is in the list while its tab is open. The id is random and only in the owner's links; it gives no access to a machine. */
+export class Pool extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+  devices(): Device[] {
+    const open = this.ctx.getWebSockets("device").filter((w) => w.readyState === WebSocket.OPEN);
+    return open.map((w) => w.deserializeAttachment() as Device | null).filter((d) => d !== null).sort((a, b) => (a.name < b.name ? -1 : 1));
+  }
+  async fetch(req: Request): Promise<Response> {
+    const tag = new URL(req.url).pathname.endsWith("/join") ? "device" : "viewer";
+    if (this.ctx.getWebSockets(tag).length >= 100) return new Response("Too many", { status: 429 });
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, [tag]);
+    if (tag === "viewer") server.send(JSON.stringify(this.devices()));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  private tell() {
+    const all = JSON.stringify(this.devices());
+    for (const w of this.ctx.getWebSockets("viewer")) try { w.send(all); } catch {}
+  }
+  webSocketMessage(ws: WebSocket, msg: ArrayBuffer | string) {
+    if (typeof msg !== "string" || msg.length > 1000 || !this.ctx.getTags(ws).includes("device")) return;
+    let d: Partial<Device>;
+    try { d = JSON.parse(msg); } catch { return; }
+    if (!d || !/^[a-z0-9][a-z0-9-]{7,47}$/.test(d.name ?? "")) return;
+    ws.serializeAttachment({ name: d.name!, kind: line(d.kind, 20), cpus: Number(d.cpus) || 1, memory: Number(d.memory) || 0, load: Math.min(1, Math.max(0, Number(d.load) || 0)), running: line(d.running, 60) } satisfies Device);
+    this.tell();
+  }
+  webSocketClose(ws: WebSocket) { shut(ws, 1000, ""); this.tell(); }
+  webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
+}
+
 /** `curl .../setup | sh`: the SSH client side. Adds one Include line, once. */
 const setup = (origin: string) => `set -e
 command -v node >/dev/null || { echo "tabbox needs Node 22 or later"; exit 1; }
@@ -121,7 +162,7 @@ if ! grep -q '^Include tabbox.conf$' ~/.ssh/config; then
   old=$(cat ~/.ssh/config)
   printf 'Include tabbox.conf\\n\\n%s\\n' "$old" > ~/.ssh/config
 fi
-echo "Ready. Make a link for a computer: $run new"
+echo "Ready. Add your first device: $run invite"
 `;
 
 export default {
@@ -135,23 +176,36 @@ export default {
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
     if (!(await (upgrade ? env.SOCKETS : env.REQUESTS).limit({ key: ip })).success) return text("Too many requests", 429);
 
+    const guests = env.OPEN === "1";
     const access = url.pathname.match(/^\/access\/([a-z0-9]*)$/);
-    if (access) return text("", allowed(access[1]) ? 200 : 403);
+    if (access) return text(allowed(access[1]) ? "all" : guests ? "packages" : "", allowed(access[1]) || guests ? 200 : 403);
+    if (url.pathname === "/qr" && req.method === "POST") {
+      const s = await req.text();
+      return s.length > 600 ? text("Too long", 413) : text(renderUnicodeCompact(s, { border: 2 }));
+    }
+    const pool = url.pathname.match(/^\/pool\/([a-z0-9]{20,40})(?:\/(join|watch))?$/);
+    if (pool) {
+      const stub = env.POOL.getByName(pool[1]);
+      if (!pool[2]) return Response.json(await stub.devices(), { headers: { "cache-control": "no-store" } });
+      if (!upgrade) return text("WebSocket only", 426);
+      return sameOrigin ? stub.fetch(req) : text("Forbidden", 403);
+    }
     const box = url.pathname.match(/^\/box\/([a-z0-9-]{8,48})(?:\/(host|ssh))?$/);
     if (box) {
       const stub = env.BOX.getByName(box[1]);
       if (!box[2]) return Response.json({ online: await stub.online() }, { headers: { "cache-control": "no-store" } });
       if (!upgrade) return text("WebSocket only", 426);
-      if (box[2] === "host" && !(sameOrigin && allowed(req.headers.get("sec-websocket-protocol")?.split(",")[2]?.trim()))) return text("Forbidden", 403);
+      if (box[2] === "host" && !(sameOrigin && (guests || allowed(req.headers.get("sec-websocket-protocol")?.split(",")[2]?.trim())))) return text("Forbidden", 403);
       return stub.fetch(req);
     }
     const proxy = url.pathname.match(/^\/wisp\/(?:([a-z0-9]+)\/)?$/);
     if (proxy) {
       if (!upgrade) return text("WebSocket only", 426);
-      if (!sameOrigin || !allowed(proxy[1])) return text("Forbidden", 403);
+      const all = allowed(proxy[1]);
+      if (!sameOrigin || !(all || guests)) return text("Forbidden", 403);
       const [client, server] = Object.values(new WebSocketPair());
       server.accept();
-      wisp(server);
+      wisp(server, all);
       return new Response(null, { status: 101, webSocket: client });
     }
     // The guest's npm registry (http://npm.tabbox): a Worker socket cannot reach the real one, fetch() can. Read only.
@@ -163,9 +217,9 @@ export default {
       return new Response(body, { status: r.status, headers: { "content-type": type } });
     }
     if (url.pathname === "/setup") return text(setup(url.origin));
-    if (url.pathname === "/tab-ssh.mjs") {
-      const src = await (await env.ASSETS.fetch(new URL("/tab-ssh.mjs", url))).text();
-      return new Response(src.replace("https://TABBOX", url.origin), { headers: { "content-type": "text/javascript", "cache-control": "no-store" } });
+    if (url.pathname === "/tab-ssh.mjs" || url.pathname === "/agents.md") {
+      const src = await (await env.ASSETS.fetch(new URL(url.pathname, url))).text(), type = url.pathname.endsWith("md") ? "text/markdown; charset=utf-8" : "text/javascript";
+      return new Response(src.replaceAll("https://TABBOX", url.origin), { headers: { "content-type": type, "cache-control": "no-store" } });
     }
     return env.ASSETS.fetch(req);
   },
