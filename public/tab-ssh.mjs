@@ -169,6 +169,8 @@ if (cmd === "map") {
     const mine = [];
     let buf = Buffer.alloc(0), ahead = 1;
     const self = {
+      name: n,
+      hangUp: () => p.kill(),
       took: 0,
       end: () => p.stdin.end(),
       /** Would the others finish everything before this one finishes one more? Then it is too slow to help. */
@@ -219,6 +221,10 @@ if (cmd === "map") {
     }
   };
   if (!lines.length) process.exit(0);
+  // A device that sleeps or loses its network does not say goodbye.
+  setInterval(async () => {
+    for (const n of new Set([...channels].map((c) => c.name))) if ((await isOnline(n).catch(() => true)) === false) for (const c of [...channels]) if (c.name === n) c.hangUp();
+  }, 15_000).unref();
   const on = (await status()).filter((b) => b.on);
   if (!on.length) fail("no device is online. Add one: tabbox invite");
   await Promise.all(on.map(async (b) => {

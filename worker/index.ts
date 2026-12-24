@@ -30,6 +30,12 @@ const shut = (ws: WebSocket, code: number, why: string) => { try { ws.close(code
 /** Hang up on an SSH client: the reason goes first, as text, because a close takes seconds to arrive. */
 const hangUp = (ws: WebSocket, code: number, why: string) => { try { ws.send(why); } catch {} shut(ws, code, why); };
 
+/** A tab pings every 30 s, or once a minute when its browser slows it down. A laptop that sleeps says nothing and its socket looks open for a long time. */
+const SILENT = 150_000;
+const since = () => `at:${Date.now()}`;
+const alive = (ctx: DurableObjectState, ws: WebSocket) => ws.readyState === WebSocket.OPEN
+  && Date.now() - Math.max(Number(ctx.getTags(ws).find((t) => t.startsWith("at:"))?.slice(3) ?? 0), ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0) < SILENT;
+
 export class Box extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -38,7 +44,12 @@ export class Box extends DurableObject<Env> {
 
   private host() {
     // A socket that is closing stays listed for a moment: take the open one.
-    return this.ctx.getWebSockets("host").find((w) => w.readyState === WebSocket.OPEN);
+    const open = this.ctx.getWebSockets("host").filter((w) => w.readyState === WebSocket.OPEN), host = open.find((w) => alive(this.ctx, w));
+    if (open.length && !host) {
+      for (const w of open) shut(w, 4408, "no answer");
+      this.drop("the box went offline");
+    }
+    return host;
   }
 
   online() { return !!this.host(); }
@@ -66,7 +77,7 @@ export class Box extends DurableObject<Env> {
       for (const w of this.ctx.getWebSockets("host")) shut(w, 4409, "opened in another tab");
       this.drop("the box restarted");
     }
-    this.ctx.acceptWebSocket(server, [ok ? "host" : "refused"]);
+    this.ctx.acceptWebSocket(server, [ok ? "host" : "refused", since()]);
     if (!ok) shut(server, 4403, "this name belongs to another computer");
     return new Response(null, { status: 101, webSocket: client, headers: { "Sec-WebSocket-Protocol": "tabbox" } });
   }
@@ -106,14 +117,14 @@ export class Pool extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
   devices(): Device[] {
-    const open = this.ctx.getWebSockets("device").filter((w) => w.readyState === WebSocket.OPEN);
+    const open = this.ctx.getWebSockets("device").filter((w) => alive(this.ctx, w));
     return open.map((w) => w.deserializeAttachment() as Device | null).filter((d) => d !== null).sort((a, b) => (a.name < b.name ? -1 : 1));
   }
   async fetch(req: Request): Promise<Response> {
     const tag = new URL(req.url).pathname.endsWith("/join") ? "device" : "viewer";
     if (this.ctx.getWebSockets(tag).length >= 100) return new Response("Too many", { status: 429 });
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server, [tag]);
+    this.ctx.acceptWebSocket(server, [tag, since()]);
     if (tag === "viewer") server.send(JSON.stringify(this.devices()));
     return new Response(null, { status: 101, webSocket: client });
   }
