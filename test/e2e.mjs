@@ -29,7 +29,7 @@ writeFileSync(join(dir, "tab-ssh.mjs"), await (await fetch(`${BASE}/tab-ssh.mjs`
 
 const name = `e2e-${randomBytes(6).toString("hex")}`;
 const opts = (key = "good") => ["-F", "none", "-i", join(dir, key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", `UserKnownHostsFile=${dir}/kh`,
-  "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", `ProxyCommand=node ${dir}/tab-ssh.mjs %h`];
+  "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", `ProxyCommand=env HOME=${dir} node ${dir}/tab-ssh.mjs %h`]; // its own home: this computer may have a cloud
 const link = (n, who = "good", more = "") => `${BASE}/#name=${n}&pub=${pubOf(who)}&key=${KEY}${more}`;
 // The command line tool, in a home of its own with the "good" key.
 mkdirSync(join(dir, ".ssh"));
