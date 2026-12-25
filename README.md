@@ -107,8 +107,8 @@ The person who lends the computer sees how busy it is, not what runs, and can pa
 ```sh
 tabbox list                                 # who is there, and how busy
 tabbox run 'uname -a'                       # on the least busy device
-tabbox each 'apk add -q flac'               # the same command on every tab
-tabbox push songs                           # copy a folder to every tab (not .git, node_modules, .env*, *.pem, *.key)
+tabbox each 'uname -m'                     # the same command on every device
+tabbox push songs                           # copy a folder to every device (not .git, node_modules, .env*, *.pem, *.key)
 ls songs/*.wav | tabbox map 'flac -s {}'    # one job per file
 tabbox pull songs                           # copy it back, to tabbox-out/<name>/songs
 ```

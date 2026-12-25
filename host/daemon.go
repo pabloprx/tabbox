@@ -385,6 +385,7 @@ func daemon(c Config) error {
 			}
 		}
 		c := d.config()
+		was := online
 		if over := c.Until > 0 && time.Now().Unix() > c.Until; over == online {
 			if online = !over; online {
 				for _, m := range d.list() {
@@ -398,7 +399,7 @@ func daemon(c Config) error {
 				d.end()
 			}
 		}
-		if tick%5 == 0 || c.Paused != (d.why() == "paused") {
+		if tick%5 == 0 || was != online || c.Paused != (d.why() == "paused") {
 			d.look(c, online)
 		}
 		select {
