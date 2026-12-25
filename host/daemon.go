@@ -379,9 +379,13 @@ func daemon(c Config) error {
 			var n Config
 			if load(file, &n) == nil {
 				d.mu.Lock()
+				old := d.cfg
 				d.cfg = n
 				d.mu.Unlock()
-				d.restartIdle()
+				// Only what a running machine cannot take over is a reason to turn it off: it can have a quiet job.
+				if old.CPUs != n.CPUs || old.Mem != n.Mem || old.GPU != n.GPU || !slices.Equal(old.Lend, n.Lend) {
+					d.restartIdle()
+				}
 			}
 		}
 		c := d.config()

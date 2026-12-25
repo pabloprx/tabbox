@@ -206,7 +206,16 @@ func (e engine) template() error {
 		if a[1] == "start" {
 			err = e.start(nil, "base")
 		} else {
-			_, err = e.run(nil, a...)
+			// pack uses a small VM too, so it can stop for good as well (see start). It takes 3-25 s.
+			for try := 1; try <= 3; try++ {
+				ctx, stop := context.WithTimeout(context.Background(), time.Duration(try)*2*time.Minute)
+				_, err = e.runCtx(ctx, nil, a...)
+				late := ctx.Err() != nil
+				stop()
+				if err == nil || !late {
+					break
+				}
+			}
 		}
 		if err != nil {
 			return err

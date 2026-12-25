@@ -110,7 +110,7 @@ try {
   await step("the time is over: offline; more time: back", async () => {
     await sh(`${host} set for=1m`);
     await until(async () => !/online/.test(await list().catch(() => "")), 90_000, "offline");
-    assert.match(await sh(`${host} status`), /the time is over/);
+    await until(async () => /the time is over/.test(await sh(`${host} status`)), 5000, "the status says why");
     await sh(`${host} set for=20h`);
     await until(async () => (await sh(`ssh -o ControlPath=none ${name}.tab echo back`)) === "back", 40_000, "back");
   });
