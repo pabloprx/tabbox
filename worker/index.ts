@@ -88,7 +88,8 @@ export class Box extends DurableObject<Env> {
   webSocketMessage(ws: WebSocket, msg: ArrayBuffer | string) {
     if (typeof msg === "string") return;
     const id = ws.deserializeAttachment() as number | null;
-    if (id !== null) return this.host()?.send(frame(id, DATA, msg));
+    // A client sends 64 KB at a time. The computer behind this drops its connection, with every session in it, when a message is too big.
+    if (id !== null) return msg.byteLength > 128 << 10 ? hangUp(ws, 1009, "too much at once") : this.host()?.send(frame(id, DATA, msg));
     if (ws !== this.host() || msg.byteLength < 5) return;
     const v = new DataView(msg), to = v.getUint32(0, true);
     const client = this.ctx.getWebSockets("client").find((w) => w.deserializeAttachment() === to);

@@ -400,12 +400,7 @@ func daemon(c Config) error {
 				if old.CPUs != n.CPUs || old.Mem != n.Mem || old.GPU != n.GPU || !slices.Equal(old.Lend, n.Lend) {
 					d.restartIdle()
 				}
-				// A key that is not lent any more must stop to work now, also in a machine that is busy.
-				for _, m := range d.list() {
-					if slices.ContainsFunc(m.Lent, func(l Lend) bool { return !slices.Contains(n.Lend, l) }) {
-						d.down(m)
-					}
-				}
+				d.takeBack(n)
 			}
 		}
 		c := d.config()
@@ -446,6 +441,15 @@ func (d *Daemon) end() {
 	wg.Wait()
 }
 
+// takeBack turns off every machine with a key that is not lent any more, also a busy one.
+func (d *Daemon) takeBack(c Config) {
+	for _, m := range d.list() {
+		if slices.ContainsFunc(m.Lent, func(l Lend) bool { return !slices.Contains(c.Lend, l) }) {
+			d.down(m)
+		}
+	}
+}
+
 // restartIdle turns off machines that nobody uses, so they start again with the new settings.
 func (d *Daemon) restartIdle() {
 	for _, m := range d.list() {
@@ -476,6 +480,7 @@ func (d *Daemon) look(c Config, online bool) {
 		log.Printf("state: %q", why)
 		d.tell()
 	}
+	d.takeBack(c) // again: one could be starting when the key was taken back
 	s := Status{At: time.Now().Unix(), State: "shared"}
 	if !online {
 		s.State = "the time is over. Share again with: tabbox-host set for=20h"

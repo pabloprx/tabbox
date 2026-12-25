@@ -63,8 +63,8 @@ function trust(devices) {
     const s = unseal(d), host = `${d.name}.tab`, l = s && `${host} ssh-ed25519 ${s.hostkey}`;
     if (s && !known.has(host)) known.set(host, l);
     d.safe = !!s && known.get(host) === l;
-    // An entry here, even an empty one, says that the device is a computer with tabbox-host.
-    if (d.safe && s.native) direct[d.name] = s.direct.filter((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)).slice(0, 6);
+    // A list here, even an empty one, says that the device is a computer with tabbox-host. null: a tab.
+    if (d.safe) direct[d.name] = !s.native ? null : s.direct.filter((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)).slice(0, 6);
   }
   if (JSON.stringify([[...known], direct]) === before) return devices;
   replaceFile(knownFile, `${[...known.values()].slice(-500).join("\n")}\n`);
@@ -385,7 +385,7 @@ let ws;
 // ssh takes the first host key of a name that it does not know. That is fine for a single tab, which we asked for by name,
 // but a device of the cloud must have shown its sealed key first. If not, the relay could give us its own.
 const pinned = () => { try { return readFileSync(knownFile, "utf8").split("\n").some((l) => l.startsWith(`${name}.tab `)); } catch { return false; } };
-if (poolSecret() && !mine().includes(name) && !pinned()) {
+if (poolSecret() && !mine().includes(name) && !(pinned() && name in directTo())) {
   await status().catch(() => {});
   if (!pinned()) { console.error(`tabbox: ${name}: not one of your devices. A device of yours: open the new link of \`tabbox invite\` on it. A tab of another person: tabbox add`); process.exit(1); }
 }
@@ -406,7 +406,7 @@ function keepOneOpen() {
 function connect(tries) {
   let refused = false;
   // A computer with tabbox-host starts nothing before it saw a signed order. Its proof comes before the first byte of SSH.
-  const asked = name in directTo() ? order({ do: "ssh", name }) : null, want = asked && HELLO(asked.nonce);
+  const asked = Array.isArray(directTo()[name]) ? order({ do: "ssh", name }) : null, want = asked && HELLO(asked.nonce);
   let got = Buffer.alloc(0), open = !asked;
   const heard = (b) => {
     if (open) return process.stdout.write(b);

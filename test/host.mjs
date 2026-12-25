@@ -35,6 +35,13 @@ try {
     assert.match(await sh(`${host} status`), new RegExp(`${name} +off `));
   });
   await step("from off to a command", async () => { assert.equal(await sh(`${ssh} hostname`), name); });
+  await step("a message that is too big ends only its own connection", async () => {
+    const other = sh(`TABBOX_DIRECT=no ssh -o ControlPath=none ${name}.tab 'sleep 6; echo still here'`);
+    await new Promise((r) => setTimeout(r, 4000));
+    const ws = new WebSocket(`${BASE.replace(/^http/, "ws")}/box/${name}/ssh`);
+    await new Promise((ok) => { ws.onopen = () => ws.send(Buffer.alloc(300_000)); ws.onclose = ok; });
+    assert.equal(await other, "still here");
+  });
   await step("run", async () => { assert.equal(await sh(`${tb} run nproc 2>/dev/null`), "2"); });
   await step("map: 60 jobs in order", async () => { assert.equal(await sh(`seq 60 | ${tb} map 'expr {} + {}' 2>/dev/null`), Array.from({ length: 60 }, (_, i) => (i + 1) * 2).join("\n")); });
   await step("what is in it", () => sh(`${ssh} 'node -v; python3 -V; gcc -dumpversion; git --version; df -h / | tail -1' | paste -sd, -`));
@@ -80,12 +87,17 @@ try {
 
   // --- What the owner of the computer decides
   await step("pause stops the work at once, continue goes on with it", async () => {
-    await sh(`${ssh} 'nohup sh -c "while :; do date +%s%N > /tmp/t; sleep 0.2; done" >/dev/null 2>&1 & echo $! > /tmp/pid'`);
+    const from = performance.now();
+    await sh(`${ssh} 'nohup sh -c "while :; do echo >> /tmp/t; sleep 0.2; done" >/dev/null 2>&1 & echo $! > /tmp/pid'`);
     await sh(`${host} pause`);
     await until(async () => /paused/.test(await list()), 10_000, "paused in the list");
     await assert.rejects(sh(`${tb} run true`), /no device is online/);
+    await sh("sleep 4"); // nothing in it may move now
     await sh(`${host} continue`);
     await until(async () => /% busy/.test(await list()), 10_000, "shared again");
+    // It writes a line each 0.2 s. While it is frozen, none.
+    const lines = Number(await sh(`${ssh} 'wc -l < /tmp/t'`)), all = (performance.now() - from) / 1000;
+    assert.ok(lines * 0.2 < all - 3, `it worked during the pause: ${lines} lines in ${all} s`);
     assert.equal(await sh(`${ssh} 'kill -0 $(cat /tmp/pid) && echo alive; kill $(cat /tmp/pid)'`), "alive");
   });
   await step("a lent key works for its site only, and the machine never sees it", async () => {
