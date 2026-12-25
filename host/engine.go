@@ -30,6 +30,8 @@ var smolvmSums = map[string]string{
 
 type engine struct{}
 
+var debug = os.Getenv("TABBOX_DEBUG") != ""
+
 func (engine) dir() string {
 	return in("engine", fmt.Sprintf("smolvm-%s-%s-%s", smolvm, runtime.GOOS, engineArch()))
 }
@@ -101,7 +103,14 @@ func (e engine) run(env []string, args ...string) (string, error) {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	c.Stdout, c.Stderr = f, f
+	started := time.Now()
+	if debug {
+		fmt.Fprintln(os.Stderr, "smolvm", args[:at], "...")
+	}
 	err = c.Run()
+	if debug {
+		fmt.Fprintln(os.Stderr, "smolvm", args[:at], time.Since(started).Round(time.Millisecond), err)
+	}
 	b, _ := os.ReadFile(f.Name())
 	if err != nil {
 		return string(b), fmt.Errorf("smolvm %s: %w: %s", strings.Join(args[:at], " "), err, tail(string(b)))
