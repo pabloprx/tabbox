@@ -222,7 +222,10 @@ Compute, same server. "Small" is the setup a Durable Object can run (no JIT, 1 C
 | Python loop, 3 million turns (in the real tab) | 0.07 s | 3.5 s | not measured |
 
 With `tabbox-host` on a Mac (M4 Max, 2026-12-25): from off to a shell in 0.26 s, a new Linux in 0.4 s, and a Python loop
-of 3 million turns in 0.19 s (0.23 s on the Mac itself, with its own Python).
+of 3 million turns in 0.19 s (0.23 s on the Mac itself, with its own Python). While nobody uses it, `tabbox-host` takes 14 MB of memory.
+
+On Windows (GitHub's runners, 2 CPUs) the first install takes 2-3 minutes, a machine starts in 1.3-4 s, and a new Linux takes
+27-41 s, because the VM unpacks the files itself. There, about 1 first start in 10 stops for good in the engine. `tabbox-host` sees it and starts again.
 
 In a tab, on a Mac (M4 Max, Chrome, the live site, 2026-12-24): a new device is ready in 4-7 s, a Python loop of 3 million turns takes
 about 2.1 s (0.15 s without the tab), and `npm install express` takes 15 s. 200 tiny jobs with `tabbox map` on three devices take 3.6 s.
