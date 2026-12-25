@@ -10,9 +10,9 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile), BASE = process.env.BASE ?? "http://localhost:8790", WIN = process.platform === "win32";
 const env = { ...process.env, TABBOX_URL: BASE, LEND_TEST: "secret-value-1234567890" };
-const sh = async (c, more = {}) => { try { return (await run("bash", ["-c", c], { env: { ...env, ...more }, maxBuffer: 1 << 26, timeout: 90_000, killSignal: "SIGKILL" })).stdout.trim(); } catch (e) { throw Object.assign(new Error(`${c.slice(0, 200)}\n${e.stdout}\n${e.stderr}`), { err: e.stderr, code: e.code }); } };
+const sh = async (c, more = {}) => { try { return (await run("bash", ["-c", c], { env: { ...env, ...more }, maxBuffer: 1 << 26, timeout: WIN ? 280_000 : 90_000, killSignal: "SIGKILL" })).stdout.trim(); } catch (e) { throw Object.assign(new Error(`${c.slice(0, 200)}\n${e.stdout}\n${e.stderr}`), { err: e.stderr, code: e.code }); } };
 // A child that stays behind can hold the output open for ever, so a step has its own limit.
-const step = async (label, f, limit = 200_000) => { const t = performance.now(), r = await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error(`too slow: ${label}`)), limit).unref())]); console.log(`ok ${label}: ${Math.round(performance.now() - t)} ms${r ? `  ${r}` : ""}`); return r; };
+const step = async (label, f, limit = WIN ? 600_000 : 200_000) => { const t = performance.now(), r = await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error(`too slow: ${label}`)), limit).unref())]); console.log(`ok ${label}: ${Math.round(performance.now() - t)} ms${r ? `  ${r}` : ""}`); return r; };
 const until = async (f, ms, what) => { for (const end = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 500))) { if (await f().catch(() => false)) return; if (Date.now() > end) throw new Error(`waited for: ${what}`); } };
 const tb = `node ~/.ssh/tab-ssh.mjs`, host = WIN ? "~/.tabbox/tabbox-host.exe" : "~/.local/bin/tabbox-host";
 const list = () => sh(`${tb} list`);
