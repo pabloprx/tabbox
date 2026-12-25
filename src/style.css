@@ -74,8 +74,8 @@ button:hover, .button:hover { border-color: #5a5a5a; }
 #lines { color: var(--dim); }
 #lines p { display: flex; justify-content: space-between; }
 
-.how, .agents, .limits, footer { padding: clamp(90px, 13vw, 180px) var(--gutter) 0; }
-.how h2, .agents h2, .limits h2, footer h2 { font-size: clamp(44px, 7.6vw, 112px); }
+.how, .doors, .agents, .lend, .limits, footer { padding: clamp(90px, 13vw, 180px) var(--gutter) 0; }
+.how h2, .doors h2, .agents h2, .lend h2, .limits h2, footer h2 { font-size: clamp(44px, 7.6vw, 112px); }
 .in { margin-left: 1.1em; }
 .how ol { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; margin-top: 80px; }
 .how li { display: flex; flex-direction: column; gap: 12px; }
@@ -86,6 +86,19 @@ button:hover, .button:hover { border-color: #5a5a5a; }
 .card .button { background: #000; color: #fff; pointer-events: none; }
 .out { margin: 0; font: 14px/1.7 var(--mono); overflow-x: auto; }
 .out i { font-style: normal; }
+
+.doors h2 { font-size: clamp(40px, 6.6vw, 96px); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 72px; color: #000; }
+.pair > div { border-radius: 28px; padding: clamp(22px, 3vw, 40px); }
+.pair h3 { font-size: 21px; letter-spacing: -0.03em; }
+.door-green { background: var(--green); } .door-yellow { background: var(--yellow); }
+.num { font-size: clamp(88px, 15vw, 216px); font-weight: 600; letter-spacing: -0.075em; line-height: 0.95; margin: 0.32em 0 0.04em -0.04em; font-variant-numeric: tabular-nums; }
+.pair dl { margin-top: 40px; }
+.pair dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid rgb(0 0 0 / 0.22); }
+.pair dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.measured { color: var(--dim); font-size: 15px; margin-top: 18px; }
+.rules { margin: 0; font: clamp(13px, 1.25vw, 17px)/2.1 var(--mono); color: var(--dim); overflow-x: auto; }
+.rules i { font-style: normal; }
 
 .two { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 80px; margin-top: 72px; align-items: start; }
 .big { font-size: 26px; line-height: 1.3; letter-spacing: -0.025em; margin-bottom: 24px; }
@@ -147,11 +160,11 @@ summary { cursor: pointer; color: var(--dim); min-height: 44px; display: flex; a
   .stage { --u: 1.72vw; height: 100vw; margin-top: 8px; }
   .term { left: 24px; right: 24px; width: auto; font-size: 11.5px; height: 157px; bottom: 0; padding: 12px 14px; }
   .phone { left: 5%; top: 1vw; } .tablet { left: 32%; top: 0; } .laptop { left: 36%; top: 32vw; } .fridge { top: 2vw; }
-  .how ol, .two, .limits dl > div { grid-template-columns: minmax(0, 1fr); }
+  .how ol, .two, .pair, .limits dl > div { grid-template-columns: minmax(0, 1fr); }
   .how ol { gap: 56px; margin-top: 48px; }
   .how li:nth-child(n) { margin-top: 0; }
   .in { margin-left: 0; }
-  .two { gap: 48px; margin-top: 40px; } .limits dl { margin-top: 40px; }
+  .two { gap: 48px; margin-top: 40px; } .pair { margin-top: 40px; } .limits dl { margin-top: 40px; }
   .limits dl > div { gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; } html { scroll-behavior: auto; } }

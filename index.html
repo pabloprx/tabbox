@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tabbox: you already own a cloud</title>
-<meta name="description" content="Open a link on your phone, tablet or old laptop. Its browser tab becomes a Linux machine for your agent. Nothing to install on it.">
+<meta name="description" content="Send a link to your old laptop, your iPad or your phone. Each one becomes a Linux machine for your agent.">
 <meta name="theme-color" content="#000000">
 <meta property="og:title" content="You already own a cloud">
-<meta property="og:description" content="Open a link on your phone, tablet or old laptop. Its browser tab becomes a Linux machine for your agent.">
+<meta property="og:description" content="Send a link to your old laptop, your iPad or your phone. Each one becomes a Linux machine for your agent.">
 <meta property="og:image" content="https://tab.21minds.dev/og.png">
 <meta property="og:url" content="https://tab.21minds.dev/">
 <meta name="twitter:card" content="summary_large_image">
@@ -21,6 +21,7 @@
     <a class="logo" href="/">tabbox</a>
     <nav>
       <a href="#agents">Agents</a>
+      <a href="#lend">Lend</a>
       <a href="#limits">Limits</a>
       <a href="https://github.com/pabloprx/tabbox">GitHub</a>
     </nav>
@@ -29,7 +30,7 @@
   <section class="hero">
     <div class="pitch">
       <h1>You already own a cloud.</h1>
-      <p>Your phone. The iPad on the shelf. Last year's laptop. Open a link on each one, and its browser tab becomes a Linux machine for your agent.</p>
+      <p>The iPad on the shelf. The laptop under the TV. The PC that sleeps all day. Send each one a link, and it becomes a Linux machine for your agent.</p>
       <div class="cta">
         <button class="primary" id="here">Try it in this tab</button>
         <a class="button" href="#setup">Connect my devices</a>
@@ -59,7 +60,7 @@
           <p>The owner of this link wants to use this device privately</p>
           <span class="button primary">Share this device</span>
         </div>
-        <p>Scan, then share. No app, no account.</p>
+        <p>Scan the code, then share. Or paste one line in a terminal.</p>
       </li>
       <li>
         <h3>Now they are one computer</h3>
@@ -73,6 +74,33 @@
     </ol>
   </section>
 
+  <section class="doors" id="speed">
+    <h2>Has a terminal? Full speed.<br><span class="in">Only a screen? Open the tab.</span></h2>
+    <div class="pair">
+      <div class="door-green">
+        <h3>Mac, Linux, Windows</h3>
+        <p class="num">0.3 s</p>
+        <p>from switched off to a shell</p>
+        <dl>
+          <div><dt>Python loop</dt><dd>0.19 s</dd></div>
+          <div><dt>New, empty Linux</dt><dd>0.4 s</dd></div>
+          <div><dt>While nobody uses it</dt><dd>off</dd></div>
+        </dl>
+      </div>
+      <div class="door-yellow">
+        <h3>iPad, phone, Chromebook, fridge</h3>
+        <p class="num">3 s</p>
+        <p>from a link to a shell</p>
+        <dl>
+          <div><dt>Python loop</dt><dd>2.1 s</dd></div>
+          <div><dt>To install</dt><dd>nothing</dd></div>
+          <div><dt>When the tab closes</dt><dd>gone</dd></div>
+        </dl>
+      </div>
+    </div>
+    <p class="measured">Measured on one M4 Max Mac, once with the program and once in Chrome.</p>
+  </section>
+
   <section class="agents" id="agents">
     <h2>Your agent already knows <span class="nb">how to use it.</span></h2>
     <div class="two">
@@ -81,21 +109,38 @@
         <button class="copy tall" id="agentCmd"></button>
       </div>
       <ul class="uses">
-        <li><b>Let it break things.</b> A fresh Linux with root, away from your files.</li>
+        <li><b>Let it break things.</b> <code>tabbox once 'npm test'</code> makes a new Linux, runs it, and deletes it.</li>
         <li><b>Run the small jobs at once.</b> Tests, scrapers, conversions, fuzzing.</li>
         <li><b>See what it made.</b> <code>tabbox open iphone-k3x9f2ma 3000</code> shows its server on your computer.</li>
       </ul>
     </div>
   </section>
 
+  <section class="lend" id="lend">
+    <h2>“Can I have 20 hours<br><span class="in">of your computer?”</span></h2>
+    <div class="two">
+      <pre class="rules"><i class="green">for=20h</i>      then it ends by itself
+<i class="green">when=idle</i>    only while you are away
+<i class="green">cpus=4</i>       and not one more
+<i class="green">gpu=yes</i>      lend the graphics card
+<i class="green">boxes=0</i>      one machine, no extras</pre>
+      <ul class="uses">
+        <li><b>They cannot see you.</b> It is a virtual machine. No files, no programs, no home network.</li>
+        <li><b>You do not look at them.</b> You see how busy it is, never what runs.</li>
+        <li><b>Lend a key, not its value.</b> <code>tabbox-host lend OPENAI_API_KEY api.openai.com</code> lets them call it. They never see the key.</li>
+        <li><b>Take it back.</b> <code>tabbox-host pause</code> freezes it at once.</li>
+      </ul>
+    </div>
+  </section>
+
   <section class="limits" id="limits">
-    <h2>It is a browser tab.<br><span class="in">Know what that means.</span></h2>
+    <h2>Know what<br><span class="in">you are sharing.</span></h2>
     <dl>
-      <div><dt>Slower than the chip</dt><dd id="slow">Programs are translated in the browser. Python runs about 15 times slower than directly on the same Mac. Many small jobs are fine. Big builds are not.</dd></div>
-      <div><dt>Keep the tab open</dt><dd>A locked phone stops working. The page keeps the screen on, and stops at 20% battery where the browser tells it.</dd></div>
-      <div><dt>The device is safe from you</dt><dd>The machine cannot see its files, its other tabs or its network. Whoever holds the device can pause or stop it.</dd></div>
-      <div><dt>You are not safe from the device</dt><dd>SSH is encrypted all the way to the tab, but its owner can read what is inside. No passwords or keys on a borrowed one.</dd></div>
-      <div><dt>This site is a free demo</dt><dd>Machines here reach package sites and GitHub, not the whole internet. <a href="https://github.com/pabloprx/tabbox#run-your-own">Run your own</a> for that.</dd></div>
+      <div><dt>The owner of a device can look</dt><dd>SSH is encrypted all the way into the machine, but whoever owns the hardware can open it. No passwords or keys on a borrowed one.</dd></div>
+      <div><dt>It uses the internet of the device</dt><dd>With the program, traffic leaves from the lender's address. Lend to people you trust.</dd></div>
+      <div><dt>A tab is slow</dt><dd>Programs are translated in the browser, about 15 times slower. Many small jobs are fine. Big builds are not.</dd></div>
+      <div><dt>A tab must stay open</dt><dd>A locked phone stops working. The page keeps the screen on, and stops at 20% battery where the browser tells it.</dd></div>
+      <div><dt>This site is a free demo</dt><dd>Tabs here reach package sites and GitHub, not the whole internet. <a href="https://github.com/pabloprx/tabbox#run-your-own">Run your own</a> for that.</dd></div>
     </dl>
   </section>
 
