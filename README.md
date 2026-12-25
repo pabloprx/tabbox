@@ -47,7 +47,7 @@ your SSH key can. Phones and tablets give 512 MB, computers 2 GB. Change it with
 ## Share a computer at full speed: tabbox-host
 
 `tabbox invite` prints the line to paste, one for Mac and Linux and one for Windows. It asks before it shares, and shows
-what: by default half of the CPUs, a quarter of the memory (8 GB at most) and 20 GB of disk.
+what: by default half of the CPUs, a quarter of the memory (8 GB at most) and 20 GB of disk. The extra machines for single jobs together can use the same amount again.
 
 ```sh
 tabbox-host join '<link>' cpus=4 mem=8192 for=20h when=idle     # or press Enter for the defaults
@@ -69,12 +69,13 @@ tabbox-host leave                      # deletes everything
 
 - **It stays out of the way.** The VM runs behind everything else (low priority) and is off while nobody uses it.
 - **The VM cannot reach the computer.** No shared folder. The home network, the tailnet, the services of the computer
-  and cloud metadata are blocked; the internet is open. WSL is not used: Microsoft says it is
+  and cloud metadata are blocked; the internet is open, over IPv4 only. If the devices in your network have public IPv4
+  addresses (some offices), those stay reachable. WSL is not used: Microsoft says it is
   [not a sandbox](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md).
 - **A lent key stays with its owner.** The machine gets a placeholder. The real value goes into the request outside the
   VM, and only for the site you named.
 - **What it needs:** a Mac with Apple silicon; Linux with `/dev/kvm`; or 64-bit Windows with "Windows Hypervisor Platform"
-  (the installer turns it on, with one restart). 8 GB of free disk.
+  (the installer turns it on, with one restart). 10 GB of free disk.
 
 The VM is [smolvm](https://github.com/smol-machines/smolvm) (Apache-2.0). `tabbox-host` is a small Go program in `host/`.
 
@@ -144,9 +145,11 @@ ssh ── ProxyCommand (small Node script) ──wss──► Durable Object �
   same network or tailnet, because that is faster. That port answers only to an order signed with your key; anybody else
   gets silence.
 - **The relay cannot take the place of a device.** The link holds a secret after the `#`, which a browser never sends. Each
-  device uses it to seal its SSH host key, and your `ssh` accepts only that key.
+  device uses it to seal its SSH host key, and your `ssh` accepts only that key. A device without a good seal is not used.
+  You do trust the site once: when you run the setup or the installer, and each time a tab loads the page.
 - **Keys only, and post-quantum.** No passwords. The keys of a session are agreed with ML-KEM or NTRU Prime.
-- **Orders are signed.** A new box, or deleting one, needs your SSH key, a fresh time and a number that works once.
+- **Orders are signed.** A new box, or deleting one, needs your SSH key, a fresh time, a number that works once and the name of the computer. The answer carries a proof too.
+  A computer with `tabbox-host` starts nothing before it saw such an order.
 
 What the relay does see: the names of your devices, their size and load, and when they connect.
 
@@ -190,7 +193,7 @@ old links to stop working. There is also a limit per IP address: 120 connections
 browsers give a page the memory it needs only on HTTPS or localhost.
 
 `npm test` drives a real Chrome tab with the real `ssh` and `scp` (`BASE=https://...` tests a deployed site). `npm run
-test:cli` tests the `tabbox` command and `npm run test:host` tests `tabbox-host` (GitHub runs it on Linux and Windows for each change); it writes to `~/.ssh`, so run it on a throwaway machine.
+test:cli` tests the `tabbox` command and `npm run test:evil` plays a site that turned bad. `npm run test:host` tests `tabbox-host` (GitHub runs it on Linux and Windows for each change); it writes to `~/.ssh`, so run it on a throwaway machine.
 
 ## Limits
 
