@@ -37,10 +37,9 @@ func freeze(pid int, on bool) {
 }
 func program(pid int) string {
 	if runtime.GOOS == "linux" {
-		// Not /proc/<pid>/exe: smolvm closes that to other processes.
+		// Not /proc/<pid>/exe: smolvm closes that to other processes. The VM's command line has the path of its state in it.
 		s, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-		first, _, _ := strings.Cut(string(s), "\x00")
-		return first
+		return string(s)
 	}
 	s, _ := quiet("/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid))
 	return s
