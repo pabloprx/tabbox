@@ -107,7 +107,8 @@ export class Box extends DurableObject<Env> {
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
 }
 
-type Device = { name: string; kind: string; cpus: number; memory: number; load: number; running: string };
+/** native: a computer with tabbox-host. box: made for one job. still: why it does not work now. seal: host key and addresses, which only the owner can read. */
+type Device = { name: string; kind: string; cpus: number; memory: number; load: number; native: boolean; box: boolean; still: string; seal: string };
 const line = (v: unknown, n: number) => String(v ?? "").replace(/[^\w .,+-]/g, "").slice(0, n);
 
 /** One person's devices. A device is in the list while its tab is open. The id is random and only in the owner's links; it gives no access to a machine. */
@@ -133,16 +134,51 @@ export class Pool extends DurableObject<Env> {
     for (const w of this.ctx.getWebSockets("viewer")) try { w.send(all); } catch {}
   }
   webSocketMessage(ws: WebSocket, msg: ArrayBuffer | string) {
-    if (typeof msg !== "string" || msg.length > 1000 || !this.ctx.getTags(ws).includes("device")) return;
+    if (typeof msg !== "string" || msg.length > 2500 || !this.ctx.getTags(ws).includes("device")) return;
     let d: Partial<Device>;
     try { d = JSON.parse(msg); } catch { return; }
     if (!d || !/^[a-z0-9][a-z0-9-]{7,47}$/.test(d.name ?? "")) return;
-    ws.serializeAttachment({ name: d.name!, kind: line(d.kind, 20), cpus: Number(d.cpus) || 1, memory: Number(d.memory) || 0, load: Math.min(1, Math.max(0, Number(d.load) || 0)), running: line(d.running, 60) } satisfies Device);
+    ws.serializeAttachment({ name: d.name!, kind: line(d.kind, 20), cpus: Number(d.cpus) || 1, memory: Number(d.memory) || 0, load: Math.min(1, Math.max(0, Number(d.load) || 0)), native: d.native === true, box: d.box === true, still: line(d.still, 40), seal: /^[A-Za-z0-9+/=]{0,1500}$/.test(d.seal ?? "") ? (d.seal ?? "") : "" } satisfies Device);
     this.tell();
   }
   webSocketClose(ws: WebSocket) { shut(ws, 1000, ""); this.tell(); }
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
 }
+
+const RELEASES = "https://github.com/pabloprx/tabbox/releases/latest/download";
+/** `curl .../host | sh -s -- <link>`: shares a computer without a browser. */
+const hostSetup = `set -e
+os=$(uname -s | tr A-Z a-z); arch=$(uname -m); case $arch in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+case $os-$arch in darwin-arm64|linux-amd64|linux-arm64) ;; *) echo "No program for $os $arch. Open the link in a browser instead."; exit 1;; esac
+new=$(mktemp -d); trap 'rm -rf "$new"' EXIT; f=tabbox-host-$os-$arch
+curl -fsSL "\${TABBOX_RELEASES:-${RELEASES}}/$f" -o "$new/$f"
+curl -fsSL "\${TABBOX_RELEASES:-${RELEASES}}/SHA256SUMS" -o "$new/sums"
+(cd "$new" && grep " $f$" sums | if command -v sha256sum >/dev/null; then sha256sum -c - ; else shasum -a 256 -c -; fi) >/dev/null || { echo "The download is damaged"; exit 1; }
+mkdir -p ~/.local/bin; install -m 755 "$new/$f" ~/.local/bin/tabbox-host
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "The command is ~/.local/bin/tabbox-host";; esac
+[ $# -eq 0 ] || ~/.local/bin/tabbox-host join "$@"
+`;
+/** The same for Windows: & ([scriptblock]::Create((irm .../host.ps1))) '<link>' */
+const hostSetupWindows = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { throw 'No program for this Windows. Open the link in a browser instead.' }
+$from = if ($env:TABBOX_RELEASES) { $env:TABBOX_RELEASES } else { '${RELEASES}' }
+$dir = "$env:USERPROFILE\\.tabbox"; $exe = "$dir\\tabbox-host.exe"; $f = 'tabbox-host-windows-amd64.exe'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest -UseBasicParsing "$from/$f" -OutFile "$exe.new"
+Invoke-WebRequest -UseBasicParsing "$from/SHA256SUMS" -OutFile "$dir\\sums"
+$want = (Get-Content "$dir\\sums" | Where-Object { $_ -match " $f$" }).Split(' ')[0]; Remove-Item "$dir\\sums"
+if ((Get-FileHash "$exe.new" -Algorithm SHA256).Hash -ne $want) { Remove-Item "$exe.new"; throw 'The download is damaged' }
+Move-Item -Force "$exe.new" $exe
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (";$path;" -notlike "*;$dir;*") { [Environment]::SetEnvironmentVariable('Path', "$path;$dir", 'User'); $env:Path += ";$dir" }
+# The sandbox needs one part of Windows. Turning it on takes an administrator and a restart.
+if (-not (Test-Path "$env:SystemRoot\\System32\\WinHvPlatform.dll")) {
+  Write-Host 'Windows will ask to turn on "Windows Hypervisor Platform". Say yes, restart the computer, then run this line again.'
+  Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile', '-Command', 'Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart'
+  return
+}
+if ($args.Count) { & $exe join @args }
+`;
 
 /** `curl .../setup | sh`: the SSH client side. Adds one Include line, once. */
 const setup = (origin: string) => `set -e
@@ -166,7 +202,11 @@ Host *.tab
   ServerAliveInterval 30
   ServerAliveCountMax 40
   ControlPath ~/.ssh/cm-%n
+  UserKnownHostsFile ~/.ssh/tabbox.known ~/.ssh/known_hosts
 EOF
+# Keys that a future quantum computer cannot open, where this ssh knows them.
+pq=$(ssh -Q kex 2>/dev/null | grep -xE 'mlkem768x25519-sha256|sntrup761x25519-sha512@openssh.com' | paste -sd, -)
+[ -z "$pq" ] || echo "  KexAlgorithms ^$pq" >> ~/.ssh/tabbox.conf
 touch ~/.ssh/config && chmod 600 ~/.ssh/config
 # First, because ssh keeps the first value it finds: a "Host *" with ForwardAgent must not win for a borrowed computer.
 if ! grep -q '^Include tabbox.conf$' ~/.ssh/config; then
@@ -228,6 +268,8 @@ export default {
       return new Response(body, { status: r.status, headers: { "content-type": type } });
     }
     if (url.pathname === "/setup") return text(setup(url.origin));
+    if (url.pathname === "/host") return text(hostSetup);
+    if (url.pathname === "/host.ps1") return text(hostSetupWindows);
     if (url.pathname === "/tab-ssh.mjs" || url.pathname === "/agents.md") {
       const src = await (await env.ASSETS.fetch(new URL(url.pathname, url))).text(), type = url.pathname.endsWith("md") ? "text/markdown; charset=utf-8" : "text/javascript";
       return new Response(src.replaceAll("https://TABBOX", url.origin), { headers: { "content-type": type, "cache-control": "no-store" } });

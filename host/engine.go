@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The sandbox is smolvm (Apache-2.0, https://github.com/smol-machines/smolvm): a small VM on Hypervisor.framework, KVM or WHP.
+const smolvm = "1.45.9"
+
+var smolvmSums = map[string]string{
+	"smolvm-1.45.9-darwin-arm64.tar.gz": "c45e38d4982f8d5bf66c353385b5e4ac1fe58fbb707b3e2deede6ace9d769a32",
+	"smolvm-1.45.9-linux-arm64.tar.gz":  "31ee77bcc8759d9c05ef042645bf9c34f7ff27214de3fa4a87015a5083596014",
+	"smolvm-1.45.9-linux-x86_64.tar.gz": "c6cb5ef5562caaad70059b8ffb14158507266123ff1bab57dee7434dd082e2f4",
+	"smolvm-1.45.9-windows-x86_64.zip":  "59f21861af6d627eec407d0f927591f023e6ae1b5072fa10a69e4009c44f581f",
+}
+
+type engine struct{}
+
+func (engine) dir() string {
+	return in("engine", fmt.Sprintf("smolvm-%s-%s-%s", smolvm, runtime.GOOS, engineArch()))
+}
+func engineArch() string {
+	if runtime.GOARCH == "amd64" {
+		return "x86_64"
+	}
+	return runtime.GOARCH
+}
+
+func (e engine) install() error {
+	bin := filepath.Join(e.dir(), "smolvm"+exe)
+	if _, err := os.Stat(bin); err == nil {
+		return nil
+	}
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+	}
+	name := filepath.Base(e.dir()) + ext
+	want, ok := smolvmSums[name]
+	if !ok {
+		return fmt.Errorf("no sandbox for %s %s. Open the link in a browser instead", runtime.GOOS, runtime.GOARCH)
+	}
+	r, err := http.Get("https://github.com/smol-machines/smolvm/releases/download/v" + smolvm + "/" + name)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 200 {
+		return fmt.Errorf("download: %s", r.Status)
+	}
+	if err := os.MkdirAll(in("engine"), 0o700); err != nil {
+		return err
+	}
+	file := in("engine", name)
+	defer os.Remove(file)
+	f, err := os.Create(file)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), r.Body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("the download is not the file we expect (%s)", got)
+	}
+	_, err = quiet(tarPath(), "-xf", file, "-C", in("engine"))
+	return err
+}
+
+// run calls smolvm. Its state is ours alone, so a smolvm of the user stays as it is.
+func (e engine) run(env []string, args ...string) (string, error) {
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer stop()
+	at := min(2, len(args)) // the flag goes after the subcommand
+	args = append(append(append([]string{}, args[:at]...), "--state-dir", in("state")), args[at:]...)
+	c := exec.CommandContext(ctx, filepath.Join(e.dir(), "smolvm"+exe), args...)
+	c.Env = append(os.Environ(), env...)
+	c.Dir = home()
+	hide(c)
+	// A file, not a pipe: the VM is a child that keeps running, and it would hold a pipe open.
+	f, err := os.CreateTemp("", "tabbox")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	c.Stdout, c.Stderr = f, f
+	err = c.Run()
+	b, _ := os.ReadFile(f.Name())
+	if err != nil {
+		return string(b), fmt.Errorf("smolvm %s: %w: %s", strings.Join(args[:at], " "), err, tail(string(b)))
+	}
+	return string(b), nil
+}
+func tail(s string) string { s = strings.TrimSpace(s); return s[max(0, len(s)-600):] }
+
+const tools = "openssh-server git curl wget ca-certificates python3 python3-venv python3-pip build-essential procps less jq ripgrep unzip xz-utils tmux sudo rsync iproute2"
+
+// template makes the Linux that every machine starts as: Debian 13 with Node, Python, a compiler and SSH.
+func (e engine) template() error {
+	if _, err := os.Stat(in("base.smolmachine")); err == nil {
+		return nil
+	}
+	e.run(nil, "machine", "delete", "--force", "--name", "base")
+	defer e.run(nil, "machine", "delete", "--force", "--name", "base")
+	setup := "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends " + tools + " >/tmp/apt.log 2>&1 || { tail -5 /tmp/apt.log; exit 1; }; rm -f /tmp/apt.log /etc/ssh/ssh_host_*; apt-get clean; rm -rf /var/lib/apt/lists/*"
+	for _, a := range [][]string{
+		{"machine", "create", "--name", "base", "--image", "node:24-trixie-slim", "--cpus", strconv.Itoa(min(4, runtime.NumCPU())), "--mem", "1024", "--block-private", "--init", setup, "--", "sleep", "infinity"},
+		{"machine", "start", "--name", "base"},
+		{"machine", "stop", "--name", "base"},
+		{"pack", "create", "--from-vm", "base", "-o", in("base")},
+	} {
+		if _, err := e.run(nil, a...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// boot is the first program of a machine. Keys that a person adds later stay.
+const boot = `set -e; umask 077
+mkdir -p /root/.ssh /run/sshd
+[ -s /root/.ssh/authorized_keys ] || echo "ssh-ed25519 $TABBOX_PUB" > /root/.ssh/authorized_keys
+[ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -C '' -f /etc/ssh/ssh_host_ed25519_key
+env | grep -vE '^(PATH|HOME|PWD|OLDPWD|SHLVL|_|HOSTNAME|TERM|TABBOX_PUB)=' > /root/.ssh/environment || true
+exec /usr/sbin/sshd -D -h /etc/ssh/ssh_host_ed25519_key -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password -o UsePAM=no -o PermitUserEnvironment=yes -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256 -o UseDNS=no -o MaxSessions=64 -o MaxStartups=64 -o PerSourcePenalties=no`
+
+type vmStatus struct {
+	PID int `json:"pid"`
+}
+
+func (e engine) pid(name string) int {
+	out, err := e.run(nil, "machine", "status", "--name", name, "--json")
+	var s vmStatus
+	if err != nil || json.Unmarshal([]byte(out), &s) != nil {
+		return 0
+	}
+	return s.PID
+}
+
+// load is how busy a machine is, from 0 to 1.
+func (e engine) load(name string, cpus int) (float64, error) {
+	out, err := e.run(nil, "machine", "stats", "--name", name, "--json")
+	if err != nil {
+		return 0, err
+	}
+	var s struct {
+		CPU float64 `json:"cpu_percent"`
+	}
+	err = json.Unmarshal([]byte(out), &s)
+	return min(1, max(0, s.CPU/100/float64(cpus))), err
+}

@@ -25,8 +25,8 @@ const shot = (p, n) => process.env.SHOTS && (shots = shots.then(async () => {
 try {
   await sh(`curl -fsSL ${BASE}/setup | sh; : > ~/.ssh/tabbox.names; rm -f ~/.ssh/tabbox.pool`);
   await step("no devices: list says what to do", () => assert.rejects(sh(`${tb} list`), /tabbox invite/));
-  const [url, watchLine] = (await sh(`${tb} invite cpus=1 mem=512`)).split("\n");
-  assert.equal((await sh(`${tb} invite cpus=1 mem=512`)).split("\n")[0], url, "one link for all devices");
+  const invited = await sh(`${tb} invite cpus=1 mem=512`), url = invited.match(/^http\S+#pool\S+$/m)[0], watchLine = invited.split("\n").at(-1);
+  assert.equal(await sh(`${tb} invite cpus=1 mem=512`), invited, "one link for all devices");
   await step("invite in a terminal: a QR code", async () => { const o = await sh(`script -qec '${tb} invite' /dev/null`); assert.match(o, /[█▀▄]{4}/); });
   const viewer = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage();
   viewer.on("pageerror", (e) => console.log("page error:", e.message));
@@ -135,7 +135,7 @@ try {
     await ana.page.waitForFunction(() => parseInt(document.getElementById("load").textContent) > 60, null, { timeout: 15_000 });
     await new Promise((r) => setTimeout(r, 6000));
     await shot(ana.page, "shared");
-    const seen = `${await ana.page.textContent("#load")} ${await ana.page.textContent("#programs")} ${await ana.page.textContent("#memory")}`;
+    const seen = `${await ana.page.textContent("#load")} ${await ana.page.textContent("#memory")}`;
     await ana.page.click("#pause");
     await ana.page.waitForFunction(() => parseInt(document.getElementById("load").textContent) < 25, null, { timeout: 15_000 });
     const at = n;

@@ -6,7 +6,7 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/box/*", "/wisp/*", "/npm/*", "/access/*", "/setup", "/tab-ssh.mjs", "/agents.md", "/qr", "/pool/*"]
+    "run_worker_first": ["/box/*", "/wisp/*", "/npm/*", "/access/*", "/setup", "/tab-ssh.mjs", "/agents.md", "/qr", "/pool/*", "/host", "/host.ps1"]
   },
   "durable_objects": { "bindings": [{ "name": "BOX", "class_name": "Box" }, { "name": "POOL", "class_name": "Pool" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Box"] }, { "tag": "v2", "new_sqlite_classes": ["Pool"] }],

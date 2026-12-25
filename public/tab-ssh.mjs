@@ -3,12 +3,13 @@
 //   ssh -o ProxyCommand="node tab-ssh.mjs %h" root@<name>.tab
 // Also the `tabbox` command (see HELP).
 import { execFileSync, spawn } from "node:child_process";
-import { randomInt } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createDecipheriv, createHash, createHmac, createPrivateKey, randomBytes, randomInt, sign } from "node:crypto";
+import { connect as dial } from "node:net";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-const HELP = `tabbox invite [cpus=4] [mem=2048]   a link and a QR code: open it on any device to add it
+const HELP = `tabbox invite [cpus=4] [mem=2048]   how to add a device: a line for a computer, a QR code for the rest
 tabbox list                        your devices, and how busy they are
 tabbox run [command]               run it on the least busy device (no command: a shell)
 tabbox map <command with {}>       one job per line of input, spread over all devices
@@ -16,6 +17,8 @@ tabbox each <command>              run a command on every device
 tabbox push [folder]               copy a folder to every device
 tabbox pull <path>                 copy it back, to tabbox-out/<name>/
 tabbox open <name> <port>          see a server of the device on this computer
+tabbox once <command>              run it in a new Linux on one of your computers, then delete that Linux
+tabbox box [cpus=2] [mem=2048] [for=2h]   a new Linux that stays for a while; tabbox box rm <name> deletes it
 tabbox new [label]                 a link for one device of another person, outside your cloud
 tabbox add <name> <code>           get into a tab that shows a code
 ssh <name>.tab [command]           a shell, or one command`;
@@ -32,20 +35,89 @@ const pubKey = () => { try { return readFileSync(`${homedir()}/.ssh/tabbox_ed255
 const random = (n) => Array.from({ length: n }, () => "abcdefghijkmnpqrstuvwxyz23456789"[randomInt(32)]).join("");
 const poolFile = `${homedir()}/.ssh/tabbox.pool`;
 /** The id of this person's cloud. Whoever has it can see the devices and add one, not get into them. */
-const pool = () => { try { return readFileSync(poolFile, "utf8").trim(); } catch { return ""; } };
+const poolLines = () => { try { return readFileSync(poolFile, "utf8").split("\n").filter(Boolean); } catch { return []; } };
+const pool = () => poolLines()[0] ?? "";
+/** Second line: a secret that travels in the links only, after the "#", so the site never gets it. A device uses it to seal its host key and addresses. */
+const poolSecret = () => poolLines()[1] ?? "";
+/** What a device sealed, or null: it was not our link, or somebody on the way changed it. */
+function unseal(d) {
+  try {
+    const b = Buffer.from(d.seal, "base64"), key = createHash("sha256").update(`tabbox seal ${poolSecret()}`).digest();
+    const c = createDecipheriv("aes-256-gcm", key, b.subarray(0, 12)).setAuthTag(b.subarray(-16));
+    const s = JSON.parse(Buffer.concat([c.update(b.subarray(12, -16)), c.final()]).toString());
+    return poolSecret() && s.name === d.name && /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(s.hostkey) ? s : null;
+  } catch { return null; }
+}
+const knownFile = `${homedir()}/.ssh/tabbox.known`, directFile = `${homedir()}/.ssh/tabbox.direct`;
+const directTo = () => { try { return JSON.parse(readFileSync(directFile, "utf8")); } catch { return {}; } };
+const replaceFile = (f, text) => { const t = `${f}.${process.pid}`; writeFileSync(t, text, { mode: 0o600 }); renameSync(t, f); };
+/** ssh checks these host keys, so nobody between here and the device can take its place. The first key of a name stays. */
+function trust(devices) {
+  const known = new Map(existsSync(knownFile) ? readFileSync(knownFile, "utf8").split("\n").filter(Boolean).map((l) => [l.split(" ")[0], l]) : []), direct = directTo();
+  const before = JSON.stringify([[...known], direct]);
+  for (const d of devices) {
+    const s = unseal(d), host = `${d.name}.tab`, l = s && `${host} ssh-ed25519 ${s.hostkey}`;
+    if (s && !known.has(host)) known.set(host, l);
+    d.safe = !!s && known.get(host) === l;
+    if (d.safe) direct[d.name] = s.direct.filter((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)).slice(0, 6);
+  }
+  if (JSON.stringify([[...known], direct]) === before) return devices;
+  replaceFile(knownFile, `${[...known.values()].slice(-500).join("\n")}\n`);
+  replaceFile(directFile, JSON.stringify(Object.fromEntries(Object.entries(direct).slice(-200))));
+  return devices;
+}
+/** An order for tabbox-host, signed with the SSH key of the cloud. */
+function order(what) {
+  const file = readFileSync(`${homedir()}/.ssh/tabbox_ed25519`, "utf8"), raw = Buffer.from(file.replace(/-----.*-----|\s/g, ""), "base64"), pub = Buffer.from(pubKey(), "base64").subarray(19);
+  // In OpenSSH's format the private part is 64 bytes: the seed, then the public key.
+  const at = raw.lastIndexOf(pub) - 32;
+  if (at < 0) fail("cannot read ~/.ssh/tabbox_ed25519");
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), raw.subarray(at, at + 32)]), format: "der", type: "pkcs8" });
+  const nonce = randomBytes(16).toString("hex"), body = Buffer.from(JSON.stringify({ ...what, at: Date.now(), nonce }));
+  return { nonce, line: `TABBOX1 ${body.toString("base64")} ${sign(null, Buffer.concat([Buffer.from("tabbox1\n"), body]), key).toString("base64")}\n` };
+}
+/** A direct connection to a device on this network or tailnet, or null. The answer proves that it is the device and not another computer with its address. */
+async function near(name) {
+  const all = directTo()[name] ?? [];
+  if (!all.length || process.env.TABBOX_DIRECT === "no") return null;
+  const { nonce, line } = order({ do: "ssh", name }), want = `TABBOX1 ${createHmac("sha256", poolSecret()).update(nonce).digest("hex")}\n`;
+  const socks = [];
+  const one = (addr) => new Promise((ok, no) => {
+    const [host, port] = addr.split(":"), s = dial({ host, port: Number(port), noDelay: true });
+    socks.push(s);
+    let got = Buffer.alloc(0);
+    s.on("error", no).on("close", no).on("connect", () => s.write(line));
+    s.on("data", function first(b) {
+      got = Buffer.concat([got, b]);
+      if (got.length < want.length) return;
+      s.off("data", first).off("close", no);
+      if (got.subarray(0, want.length).toString() !== want) return no(new Error("another computer"));
+      s.pause();
+      ok({ s, rest: got.subarray(want.length) });
+    });
+  });
+  const late = new Promise((_, no) => setTimeout(no, 400, new Error("too slow")).unref());
+  const won = await Promise.race([Promise.any(all.map(one)), late]).catch(() => null);
+  for (const s of socks) if (s !== won?.s) s.destroy();
+  return won;
+}
 const remember = (box) => appendFileSync(made, `${box}\n`);
 if (cmd === "invite") {
   if (rest.some((m) => !/^(cpus|mem)=\d+$/.test(m))) fail("usage: tabbox invite [cpus=4] [mem=2048]", 2);
   const pub = pubKey().replaceAll("+", "-").replaceAll("/", "_"), key = siteKey();
   if (!(await fetch(`${base}/access/${key ?? ""}`)).ok) fail("this site needs a key: set TABBOX_KEY");
-  if (!pool()) writeFileSync(poolFile, random(24), { mode: 0o600 });
-  const link = `${base}/#${[`pool=${pool()}`, `pub=${pub}`, ...(key ? [`key=${key}`] : []), ...rest].join("&")}`;
+  if (!poolSecret()) writeFileSync(poolFile, `${pool() || random(24)}\n${random(32)}\n`, { mode: 0o600 });
+  const link = `${base}/#${[`pool=${pool()}`, `pub=${pub}`, `s=${poolSecret()}`, ...(key ? [`key=${key}`] : []), ...rest].join("&")}`;
+  const size = rest.length ? ` ${rest.join(" ")}` : "";
+  console.log(`A phone, a tablet, or anything with a browser: open this link.\n\n${link}\n`);
   if (process.stdout.isTTY) {
     const qr = await fetch(`${base}/qr`, { method: "POST", body: link }).then((r) => (r.ok ? r.text() : ""));
     // Dark on light, whatever the colors of the terminal: phones do not read the reverse.
     console.log(qr.split("\n").map((l) => `\x1b[38;5;16;48;5;231m${l}\x1b[0m`).join("\n"));
   }
-  console.log(`${link}\nWatch your devices: ${base}/#cloud=${pool()}`);
+  console.log(`A Mac or Linux computer, at full speed: paste this in its terminal.\n\ncurl -fsSL ${base}/host | sh -s -- '${link.replace(/&(cpus|mem)=\d+/g, "")}'${size}\n`);
+  console.log(`Windows, at full speed: paste this in PowerShell.\n\n& ([scriptblock]::Create((irm ${base}/host.ps1))) '${link.replace(/&(cpus|mem)=\d+/g, "")}'${size}\n`);
+  console.log(`Watch your devices: ${base}/#cloud=${pool()}`);
   process.exit(0);
 }
 if (cmd === "new") {
@@ -78,11 +150,13 @@ const isOnline = async (n) => (await (await fetch(`${base}/box/${n}`)).json()).o
 const mine = () => { try { return [...new Set(readFileSync(made, "utf8").split("\n").filter(Boolean))].slice(-50); } catch { return []; } };
 /** The devices of the cloud, then the single tabs. */
 const status = async () => {
-  const cloud = pool() ? await (await fetch(`${base}/pool/${pool()}`)).json() : [], known = new Set(cloud.map((d) => d.name));
+  const cloud = pool() ? trust(await (await fetch(`${base}/pool/${pool()}`)).json()) : [], known = new Set(cloud.map((d) => d.name));
   const single = await Promise.all(mine().filter((n) => !known.has(n)).map(async (name) => ({ name, on: await isOnline(name) })));
   return [...cloud.map((d) => ({ ...d, on: true })), ...single];
 };
-const online = async () => { const l = (await status()).filter((b) => b.on).map((b) => b.name); return l.length ? l : fail("no device is online. Add one: tabbox invite"); };
+/** Devices for work: awake, and not a box, which is there for one job. A device of the cloud must prove who it is. */
+const usable = (b) => b.on && !b.still && !b.box && (b.safe || !b.kind);
+const online = async () => { const l = (await status()).filter(usable).map((b) => b.name); return l.length ? l : fail("no device is online. Add one: tabbox invite"); };
 const quote = (a) => `'${a.replaceAll("'", `'\\''`)}'`;
 /** Run a command in a tab. Resolves with the exit code (255: the connection failed) and what it printed. */
 const inTab = (n, command, { input, onLine } = {}) => new Promise((done) => {
@@ -93,14 +167,67 @@ const inTab = (n, command, { input, onLine } = {}) => new Promise((done) => {
   if (input) { p.stdin.on("error", () => {}); p.stdin.end(input); }
   p.on("close", (code) => done({ code: code ?? 255, out: Buffer.concat(out), err: Buffer.concat(err) }));
 });
+/** Sends an order through the relay, which cannot make or change one. */
+const ask = (host, what) => new Promise((done) => {
+  const ws = new WebSocket(`${base.replace(/^http/, "ws")}/box/${host}/ssh`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => ws.send(Buffer.from(order(what).line));
+  ws.onmessage = (e) => { if (typeof e.data !== "string") done(JSON.parse(Buffer.from(e.data).toString())); };
+  ws.onclose = ws.onerror = () => done({ error: `${host} does not answer` });
+});
+async function newBox(opts) {
+  const o = { cpus: 2, mem: 2048, for: 7200 };
+  for (const a of opts) {
+    const [, k, n, u] = a.match(/^(cpus|mem|for)=(\d+)([mh]?)$/) ?? fail("usage: tabbox box [cpus=2] [mem=2048] [for=2h]", 2);
+    o[k] = Number(n) * (k === "for" ? (u === "m" ? 60 : 3600) : 1);
+  }
+  const hosts = (await status()).filter((b) => usable(b) && b.native).sort((a, b) => a.load - b.load || b.cpus - a.cpus);
+  if (!hosts.length) fail("boxes need a computer with tabbox-host. See: tabbox invite");
+  let why = "";
+  for (const h of hosts) {
+    const r = await ask(h.name, { do: "box", ...o });
+    if (r.name) {
+      appendFileSync(knownFile, `${r.name}.tab ssh-ed25519 ${r.hostkey}\n`);
+      const d = directTo();
+      replaceFile(directFile, JSON.stringify({ ...d, [r.name]: d[h.name] ?? [] }));
+      return { name: r.name, host: h.name };
+    }
+    why = r.error;
+  }
+  fail(why);
+}
+if (cmd === "box") {
+  if (rest[0] === "rm") {
+    const n = (rest[1] ?? "").replace(/\.tab$/, "");
+    if (!/^box-[a-z0-9]{8}$/.test(n)) fail("usage: tabbox box rm <name>", 2);
+    // The box itself passes the order to its computer.
+    const r = await ask(n, { do: "rm", name: n });
+    if (r.error) fail(r.error);
+    console.log(`deleted ${n}`);
+    process.exit(0);
+  }
+  const b = await newBox(rest);
+  console.error(`tabbox: on ${b.host}`);
+  console.log(`ssh ${b.name}.tab`);
+  process.exit(0);
+}
+if (cmd === "once") {
+  if (!rest.length) fail("usage: tabbox once <command>", 2);
+  const b = await newBox([]), p = spawn("ssh", ["-o", "LogLevel=ERROR", "-o", "ControlPath=none", `${b.name}.tab`, rest.join(" ")], { stdio: "inherit" });
+  process.on("SIGINT", () => {});
+  const code = await new Promise((r) => p.on("close", (c) => r(c ?? 255)));
+  await ask(b.name, { do: "rm", name: b.name });
+  process.exit(code);
+}
 if (cmd === "list") {
   const all = await status();
   if (!all.length) fail("no devices yet. Add one: tabbox invite");
-  for (const b of all) console.log(`${b.on ? "online " : "offline"} ${`${b.name}.tab`.padEnd(28)}${b.kind ? ` ${b.cpus} CPU${b.cpus > 1 ? "s" : ""}, ${b.memory} MB, ${Math.round(b.load * 100)}% busy` : ""}`.trimEnd());
+  for (const b of all) console.log(`${b.on ? "online " : "offline"} ${`${b.name}.tab`.padEnd(28)}${b.kind ? ` ${b.cpus} CPU${b.cpus > 1 ? "s" : ""}, ${b.memory} MB, ${b.still || `${Math.round(b.load * 100)}% busy`}${b.native ? ", full speed" : ""}${b.safe ? "" : ", NOT USED: open the new link of `tabbox invite` on it"}` : ""}`.trimEnd());
   process.exit(0);
 }
 if (cmd === "run") {
-  const on = (await status()).filter((b) => b.on).sort((a, b) => (a.load ?? 0) - (b.load ?? 0) || (b.cpus ?? 1) - (a.cpus ?? 1));
+  // A tab is about 15 times slower than the computer itself, so a computer with tabbox-host goes first until it is full.
+  const on = (await status()).filter(usable).sort((a, b) => (b.native && b.load < 0.8) - (a.native && a.load < 0.8) || (a.load ?? 0) - (b.load ?? 0) || (b.cpus ?? 1) - (a.cpus ?? 1));
   if (!on.length) fail("no device is online. Add one: tabbox invite");
   console.error(`tabbox: on ${on[0].name}`);
   const p = spawn("ssh", ["-o", "LogLevel=ERROR", `${on[0].name}.tab`, ...(rest.length ? [rest.join(" ")] : [])], { stdio: "inherit" });
@@ -225,7 +352,7 @@ if (cmd === "map") {
   setInterval(async () => {
     for (const n of new Set([...channels].map((c) => c.name))) if ((await isOnline(n).catch(() => true)) === false) for (const c of [...channels]) if (c.name === n) c.hangUp();
   }, 15_000).unref();
-  const on = (await status()).filter((b) => b.on);
+  const on = (await status()).filter(usable);
   if (!on.length) fail("no device is online. Add one: tabbox invite");
   await Promise.all(on.map(async (b) => {
     const cpus = b.cpus ?? (Number((await inTab(b.name, "nproc")).out) || 0);
@@ -277,5 +404,16 @@ function connect(tries) {
     end(1, box ? "too many connections" : "cannot reach the relay, or not a box name");
   };
 }
-connect(4);
-process.stdout.on("error", () => ws.close(1000));
+const direct = await near(name).catch(() => null);
+if (direct) {
+  keepOneOpen();
+  const { s, rest: first } = direct;
+  process.stdout.write(first);
+  s.on("error", () => end(1, "connection lost")).on("close", () => end(0));
+  s.pipe(process.stdout);
+  process.stdin.pipe(s);
+  process.stdout.on("error", () => s.destroy());
+} else {
+  connect(4);
+  process.stdout.on("error", () => ws.close(1000));
+}

@@ -105,6 +105,7 @@ mkdir -p $cg/ssh 2>/dev/null && echo $$ > $cg/ssh/cgroup.procs || true
 echo $$ > $cg/cgroup.procs || true
 sync
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2
+cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub
 grep -c . /root/.ssh/authorized_keys || true
 [ -e $cg/ssh/cgroup.freeze ] && echo pause || echo no`;
 
@@ -141,14 +142,14 @@ async function run(name: string, pub: string) {
     }
     const r = await k.exec("sh", ["-c", SSHD, "sh", name.slice(0, 63)], { user: "root", input: pub && `ssh-ed25519 ${pub}\n` });
     if (r.exitCode !== 0) return stop("SSH did not start", r.stderr.slice(-300));
-    const [hostkey, keys, canPause] = r.stdout.trim().split("\n");
+    const [hostkey, hostpub, keys, canPause] = r.stdout.trim().split("\n");
     $("hostkey").textContent = hostkey;
     code = keys === "0" ? random(12) : "";
     $("addCmd").textContent = $("addCmd").dataset.text = `tabbox add ${name} ${code}`;
     $("size2").textContent = size;
     $("sshCmd").textContent = $("sshCmd").dataset.text = `ssh ${name}.tab`;
     connectRelay(name);
-    if (pool) join(name);
+    if (pool) { sealed = await seal(name, hostpub); join(name); }
     keepAwake();
     if (pub) {
       $("pause").hidden = canPause !== "pause";
@@ -264,18 +265,19 @@ let sampling = 0;
 let paused = false;
 const shared = args.get("pub") ? (args.get("pool") ? "This device is shared" : "This tab is shared") : "Linux in this tab";
 
-/** For the owner of a borrowed computer: how busy it is and with what, and a way to pause it. */
+/** For the owner of a borrowed computer: how busy it is, and a way to pause it. Not what runs: that is private. */
 async function watch(k: KernelHandle, name: string) {
   $("pause").onclick = async () => {
     paused = !paused;
     await k.exec("sh", ["-c", `echo ${paused ? 1 : 0} > /sys/fs/cgroup/ssh/cgroup.freeze`], { user: "root" });
     $("pause").textContent = paused ? "Continue" : "Pause";
     say(paused ? "Paused" : shared);
+    if (pool) tell(name, 0);
   };
   const bars = $("graph");
   bars.replaceChildren(...Array.from({ length: 60 }, () => document.createElement("i")));
-  let ask: WritableStreamDefaultWriter<Uint8Array> | null = null, waiting = 0, heard = Date.now(), run = 0, self = "", old: { kill(s?: string): void } | null = null;
-  let last: { total: number; busy: number; cpu: Map<string, number> } | null = null;
+  let ask: WritableStreamDefaultWriter<Uint8Array> | null = null, waiting = 0, heard = Date.now(), run = 0, old: { kill(s?: string): void } | null = null;
+  let last: { total: number; busy: number } | null = null;
   const nl = new TextEncoder().encode("\n");
   // One tab of another person: asks only while somebody can see it.
   const sample = () => {
@@ -290,26 +292,14 @@ async function watch(k: KernelHandle, name: string) {
   const draw = (text: string) => {
     const lines = text.split("\n");
     const cpu = lines.find((l) => l.startsWith("cpu "))!.trim().split(/\s+/).slice(1, 9).map(Number);
-    const total = cpu.reduce((a, b) => a + b, 0), now = { total, busy: total - cpu[3] - cpu[4], cpu: new Map<string, number>() };
-    const names = new Map<string, string>();
-    for (const l of lines) {
-      const m = l.match(/^(\d+) \((.*)\) \S (\d+) (.*)$/);
-      if (!m || m[3] === "2" || m[1] === self || m[3] === self || m[2].startsWith("sshd")) continue;
-      const f = m[4].split(" ");
-      names.set(m[1], m[2]);
-      now.cpu.set(m[1], Number(f[9]) + Number(f[10])); // utime + stime
-    }
+    const total = cpu.reduce((a, b) => a + b, 0), now = { total, busy: total - cpu[3] - cpu[4] };
     if (last && now.total > last.total) {
       const d = now.total - last.total, load = Math.min(1, (now.busy - last.busy) / d);
-      const use = new Map<string, number>();
-      for (const [pid, t] of now.cpu) use.set(names.get(pid)!, (use.get(names.get(pid)!) ?? 0) + (t - (last.cpu.get(pid) ?? 0)) / d);
-      const top = [...use].filter(([, u]) => u > 0.02).sort((a, b) => b[1] - a[1]).slice(0, 4);
       const bar = bars.firstElementChild as HTMLElement;
       bar.style.height = `${Math.max(2, load * 100)}%`;
       bars.append(bar);
       $("load").textContent = `${Math.round(load * 100)}% of ${cpus} CPU${cpus > 1 ? "s" : ""}`;
-      $("programs").textContent = top.length ? top.map(([n]) => n).join(", ") : load > 0.1 ? "Short commands" : "Nothing";
-      if (pool) tell(name, load, load > 0.02 ? top.map(([n]) => n).join(", ") : "");
+      if (pool) tell(name, load);
     }
     last = now;
     const mem = (k: string) => Number(lines.find((l) => l.startsWith(k))?.match(/\d+/)?.[0]) / 1024;
@@ -320,10 +310,9 @@ async function watch(k: KernelHandle, name: string) {
     old?.kill("KILL");
     heard = Date.now();
     waiting = 0;
-    self = "";
     // In a cloud, Linux keeps the time: a browser slows down the timers of a page that nobody sees, and the owner wants the load.
     // One printf for each sample: many small writes make the stall above more likely.
-    const p = await k.spawn("sh", ["-c", `echo $$; while ${pool ? "sleep 1" : "read -r _"}; do printf '%s\\nEND\\n' "$(head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; cat /proc/[0-9]*/stat 2>/dev/null)"; done`], { pty: false, user: "root" });
+    const p = await k.spawn("sh", ["-c", `while ${pool ? "sleep 1" : "read -r _"}; do printf '%s\\nEND\\n' "$(head -n1 /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo)"; done`], { pty: false, user: "root" });
     old = p;
     p.stderr.cancel();
     ask = p.stdin.getWriter();
@@ -334,7 +323,6 @@ async function watch(k: KernelHandle, name: string) {
       if (done || mine !== run) return void reader.cancel().catch(() => {});
       heard = Date.now();
       buf += value;
-      if (!self && buf.includes("\n")) { self = buf.slice(0, buf.indexOf("\n")); buf = buf.slice(self.length + 1); }
       const end = buf.indexOf("END\n");
       if (end < 0) continue;
       draw(buf.slice(0, end));
@@ -399,16 +387,26 @@ const validPool = (s: string | null) => (s && /^[a-z0-9]{20,40}$/.test(s) ? s : 
 const pool = validPool(args.get("pool"));
 let cable: WebSocket | null = null;
 let lastTold = "";
+let sealed = "";
+/** The host key, for the owner only: the relay cannot read or change it. The secret is in the link, which a browser never sends. */
+async function seal(name: string, hostkey: string): Promise<string> {
+  const secret = validKey(args.get("s")), text = new TextEncoder();
+  if (!secret) return "";
+  const k = await crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", text.encode(`tabbox seal ${secret}`)), "AES-GCM", false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, text.encode(JSON.stringify({ name, hostkey, direct: [] }))));
+  return btoa(String.fromCharCode(...iv, ...body));
+}
 /** Tells the cloud that this device is here, and how busy it is. */
 function join(name: string) {
   const ws = (cable = new WebSocket(`${wsOrigin}/pool/${pool}/join`));
   keepAlive(ws);
-  ws.onopen = () => { lastTold = ""; tell(name, 0, ""); };
+  ws.onopen = () => { lastTold = ""; tell(name, 0); };
   ws.onclose = () => { ws.onclose = null; if (!stopped) setTimeout(() => !stopped && join(name), 2000); };
 }
-function tell(name: string, load: number, running: string) {
+function tell(name: string, load: number) {
   // Steps of 5%: an idle device says nothing, so the server can sleep.
-  const s = JSON.stringify({ name, kind, cpus, memory: memoryMiB, load: Math.round(load * 20) / 20, running });
+  const s = JSON.stringify({ name, kind, cpus, memory: memoryMiB, load: Math.round(load * 20) / 20, still: paused ? "paused" : "", seal: sealed });
   if (s !== lastTold && cable?.readyState === WebSocket.OPEN) { lastTold = s; cable.send(s); }
 }
 
@@ -418,7 +416,7 @@ function cloud(id: string) {
   show("cloud");
   document.body.classList.add("wide");
   const nodes = new Map<string, HTMLElement>();
-  const draw = (all: { name: string; kind: string; cpus: number; memory: number; load: number; running: string }[]) => {
+  const draw = (all: { name: string; kind: string; cpus: number; memory: number; load: number; native: boolean; box: boolean; still: string }[]) => {
     const n = all.reduce((a, d) => a + d.cpus, 0);
     $("total").textContent = all.length ? `${all.length} device${all.length > 1 ? "s" : ""}, ${n} CPU${n > 1 ? "s" : ""}` : "No devices";
     $("cloudNote").textContent = all.length ? "" : "Run tabbox invite and open the link on a device.";
@@ -436,9 +434,9 @@ function cloud(id: string) {
         $("devices").append(el);
       }
       el.style.setProperty("--load", String(d.load));
-      for (const b of el.querySelectorAll("b")) b.textContent = d.kind;
+      for (const b of el.querySelectorAll("b")) b.textContent = d.box ? "box" : d.kind;
       for (const b of el.querySelectorAll("small")) b.textContent = `${d.name.split("-").pop()}, ${d.cpus} CPU${d.cpus > 1 ? "s" : ""}`;
-      for (const b of el.querySelectorAll("span")) b.textContent = d.running;
+      for (const b of el.querySelectorAll("span")) b.textContent = d.still || (d.native ? "full speed" : "browser tab");
     }
   };
   (function watch() {

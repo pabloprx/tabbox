@@ -1,0 +1,52 @@
+name: host
+on:
+  push: { branches: [main, host], tags: ["v*"] }
+permissions: { contents: read }
+env: { TABBOX_RELEASES: "http://localhost:8791" }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: host/go.mod, cache-dependency-path: host/go.sum }
+      - working-directory: host
+        run: |
+          test -z "$(gofmt -l .)"; go vet .; GOOS=windows go vet .; GOOS=darwin go vet .
+          mkdir ../out
+          for t in darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o ../out/tabbox-host-${t/\//-}$([ ${t%/*} = windows ] && echo .exe) .
+          done
+          cd ../out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v5
+        with: { name: programs, path: out }
+  test:
+    needs: build
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v6
+        with: { name: programs, path: out }
+      - run: npm ci --ignore-scripts=false && mkdir -p dist && cp -r public/. dist/
+      - if: runner.os == 'Linux'
+        run: sudo chmod 666 /dev/kvm
+      - run: |
+          (cd out && nohup python -m http.server 8791 >/dev/null 2>&1 &)
+          nohup npx wrangler dev --port 8790 >wrangler.log 2>&1 &
+          for i in $(seq 60); do curl -fs localhost:8790/setup >/dev/null && break; sleep 1; done
+          node test/host.mjs || { tail -40 wrangler.log; exit 1; }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v6
+        with: { name: programs, path: out }
+      - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
