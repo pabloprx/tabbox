@@ -1,7 +1,7 @@
 // tabbox-host for real: installs it with the public script, uses it, and tries to get out of it. Throwaway computer only: it writes to ~/.ssh and ~/.tabbox.
 // BASE: the site. TABBOX_RELEASES: where the programs are.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
@@ -20,10 +20,11 @@ try {
   await sh(`curl -fsSL ${BASE}/setup | sh; rm -f ~/.ssh/tabbox.pool ~/.ssh/tabbox.known ~/.ssh/tabbox.direct`);
   const invited = await sh(`${tb} invite`), link = invited.match(/^http\S+#pool\S+$/m)[0];
   await step("install and join", async () => {
-    const o = WIN
-      ? (await run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `& ([scriptblock]::Create((irm ${BASE}/host.ps1))) '${link}' cpus=2 mem=2048 boxes=2 battery=yes -y; exit $LASTEXITCODE`], { env, timeout: 400_000 })).stdout
-      : await sh(`curl -fsSL ${BASE}/host | sh -s -- '${link}' cpus=2 mem=2048 boxes=2 -y`);
-    console.log(o);
+    // The output is shown as it comes: this is the slow part.
+    const live = (cmd, args) => new Promise((ok, no) => spawn(cmd, args, { env, stdio: ["ignore", "inherit", "inherit"], timeout: 400_000 }).on("exit", (c, s) => (c === 0 ? ok() : no(new Error(`join: ${c ?? s}`)))));
+    await (WIN
+      ? live("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `& ([scriptblock]::Create((irm ${BASE}/host.ps1))) '${link}' cpus=2 mem=2048 boxes=2 battery=yes -y; exit $LASTEXITCODE`])
+      : live("bash", ["-c", `curl -fsSL ${BASE}/host | sh -s -- '${link}' cpus=2 mem=2048 boxes=2 -y`]));
   });
   await step("in the cloud, at full speed", () => until(async () => /online +\S+\.tab +2 CPUs, 2048 MB, \d+% busy, full speed$/m.test(await list()), 40_000, "the host in the list"));
   const name = (await list()).match(/(\S+)\.tab/)[1], ssh = `ssh ${name}.tab`;
@@ -116,7 +117,7 @@ try {
     await sh(`${host} leave`);
     for (const f of ["config.json", "state", "keys", "machines.json", "base.smolmachine"]) assert.ok(!existsSync(join(homedir(), ".tabbox", f)), f);
     await until(async () => !/online/.test(await list().catch(() => "")), 20_000, "offline");
-    const left = WIN ? await sh(`tasklist | grep -ci -e smolvm -e tabbox-host || true`) : await sh(`pgrep -fc 'smolvm-bin|tabbox-host run' || true`);
+    const left = WIN ? await sh(`tasklist | grep -ci -e smolvm -e tabbox-host || true`) : await sh(`pgrep -fc '[s]molvm-bin|[t]abbox-host run' || true`);
     assert.equal(left, "0");
   });
   console.log("PASS");
