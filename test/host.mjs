@@ -35,7 +35,7 @@ try {
   await step("what is in it", () => sh(`${ssh} 'node -v; python3 -V; gcc -dumpversion; git --version; df -h / | tail -1' | paste -sd, -`));
   for (const [how, more] of [["direct", {}], ["relay", { TABBOX_DIRECT: "no" }]]) {
     await step(`${how}: 3 new connections`, async () => { for (let i = 0; i < 3; i++) await sh(`ssh -o ControlPath=none ${name}.tab true`, more); });
-    await step(`${how}: 32 MB in, the same bytes back`, async () => { assert.equal(await sh(`head -c 32000000 /dev/zero | ssh -o ControlPath=none ${name}.tab sha256sum`, more), await sh("head -c 32000000 /dev/zero | sha256sum")); });
+    await step(`${how}: 32 MB in, the same bytes back`, async () => { assert.equal((await sh(`head -c 32000000 /dev/zero | ssh -o ControlPath=none ${name}.tab sha256sum`, more)).slice(0, 64), (await sh("head -c 32000000 /dev/zero | sha256sum")).slice(0, 64)); });
   }
   await step("the keys are agreed with a post-quantum method", async () => { assert.match(await sh(`ssh -v -o ControlPath=none ${name}.tab true 2>&1`), /kex: algorithm: (mlkem|sntrup)/); });
 
