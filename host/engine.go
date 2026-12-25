@@ -140,8 +140,14 @@ func (e engine) start(env []string, name string) error {
 				p.Kill()
 			}
 		}
+		// A killed process needs a moment to go. Until then smolvm refuses.
 		short, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		e.runCtx(short, nil, "machine", "stop", "--name", name)
+		for short.Err() == nil {
+			if _, err := e.runCtx(short, nil, "machine", "stop", "--name", name); err == nil {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
 		stop()
 	}
 }

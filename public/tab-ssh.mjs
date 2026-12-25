@@ -373,7 +373,8 @@ const end = (code, why = "") => process.stderr.write(why && `tabbox: ${name}: ${
  */
 function keepOneOpen() {
   const sock = `${homedir()}/.ssh/cm-${name}.tab`;
-  if (process.env.TABBOX_MASTER || !existsSync(`${homedir()}/.ssh/tabbox.conf`)) return;
+  // SSH on Windows cannot share a connection.
+  if (process.env.TABBOX_MASTER || process.platform === "win32" || !existsSync(`${homedir()}/.ssh/tabbox.conf`)) return;
   // ssh did not use it, so it is dead, unless another ssh is making it now.
   try { if (Date.now() - statSync(sock).mtimeMs < 15_000) return; rmSync(sock); } catch {}
   spawn("ssh", ["-M", "-o", "ControlPersist=300", "-o", "BatchMode=yes", `${name}.tab`, "true"], { detached: true, stdio: "ignore", env: { ...process.env, TABBOX_MASTER: "1" } }).on("error", () => {}).unref();
