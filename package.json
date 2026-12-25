@@ -1,6 +1,6 @@
 {
   "name": "tabbox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,7 +9,8 @@
     "dev": "npm run build && wrangler dev --port 8790",
     "deploy": "npm run build && wrangler deploy",
     "test": "node test/e2e.mjs",
-    "test:cli": "node test/cli.mjs"
+    "test:cli": "node test/cli.mjs",
+    "test:host": "node test/host.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

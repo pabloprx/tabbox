@@ -2,15 +2,24 @@
 
 Your own cloud, made of devices you already own. Live: [tab.21minds.dev](https://tab.21minds.dev)
 
-Open a link on a phone, a tablet or a laptop. Its browser tab becomes a small Linux machine, and you or your agent `ssh`
-into it. Nothing is installed on the device: no app, no Docker, no open port, no account.
+Send a link to a device. It becomes a Linux machine, and you or your agent `ssh` into it. There are two ways in:
+
+| | Has a terminal: Mac, Linux, Windows | Only a screen: iPad, phone, Chromebook |
+|---|---|---|
+| The other person | pastes one line (`tabbox-host`) | opens the link and presses Share |
+| What runs | a small VM, at full speed | Linux inside the browser tab, about 15 times slower |
+| Linux | Debian 13 with Node, Python and gcc | Alpine |
+| When nobody uses it | off; it starts in 0.3 s | the tab stays open |
+
+No account and no Docker. Both show up in the same list, and the same commands work on both.
 
 ![A phone, a tablet, a laptop and a fridge that run jobs](public/og.png)
 
 ```sh
 curl -fsSL https://tab.21minds.dev/setup | sh    # once, on the computer you type from (Node 22+)
-tabbox invite                                    # one link and a QR code: open it on every device you have
+tabbox invite                                    # one link: open it, or paste it, on every device you have
 seq 9 | tabbox map 'echo {} on $(hostname)'      # nine jobs, spread over all of them
+tabbox once 'npx cowsay hi'                      # a new Linux for one command, then it is gone
 ```
 
 For an agent, paste this: `Read https://tab.21minds.dev/agents.md and run my tests on my devices`
@@ -35,7 +44,49 @@ keeps it. It also prints the address of the page above, which shows every device
 That address holds a random id. Whoever has it can see your devices and add one. They cannot get into any of them: only
 your SSH key can. Phones and tablets give 512 MB, computers 2 GB. Change it with `tabbox invite cpus=2 mem=1024`.
 
-## Borrow a computer from somebody else
+## Share a computer at full speed: tabbox-host
+
+`tabbox invite` prints the line to paste, one for Mac and Linux and one for Windows. It asks before it shares, and shows
+what: by default half of the CPUs, a quarter of the memory (8 GB at most) and 20 GB of disk.
+
+```sh
+tabbox-host join '<link>' cpus=4 mem=8192 for=20h when=idle     # or press Enter for the defaults
+tabbox-host status
+tabbox-host set for=always gpu=yes
+tabbox-host pause                      # freezes it at once; continue goes on where it was
+tabbox-host lend OPENAI_API_KEY api.openai.com
+tabbox-host leave                      # deletes everything
+```
+
+| Option | |
+|---|---|
+| `for=20h` | then it ends by itself (`7d`, `always`) |
+| `when=idle` | works only after 5 minutes without keyboard or mouse |
+| `battery=yes` | also works on battery (default: no) |
+| `gpu=yes` | the graphics card: Vulkan on Mac and Linux, CUDA with an NVIDIA card (default: no) |
+| `boxes=4` | how many extra machines the owner of the link may make |
+| `idle=10m` | the machine is off after this time without use |
+
+- **It stays out of the way.** The VM runs behind everything else (low priority) and is off while nobody uses it.
+- **The VM cannot reach the computer.** No shared folder. The home network, the tailnet, the services of the computer
+  and cloud metadata are blocked; the internet is open. WSL is not used: Microsoft says it is
+  [not a sandbox](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md).
+- **A lent key stays with its owner.** The machine gets a placeholder. The real value goes into the request outside the
+  VM, and only for the site you named.
+- **What it needs:** a Mac with Apple silicon; Linux with `/dev/kvm`; or 64-bit Windows with "Windows Hypervisor Platform"
+  (the installer turns it on, with one restart). 8 GB of free disk.
+
+The VM is [smolvm](https://github.com/smol-machines/smolvm) (Apache-2.0). `tabbox-host` is a small Go program in `host/`.
+
+### A new Linux for each job
+
+```sh
+tabbox once 'git clone https://github.com/you/repo && cd repo && npm test'   # made, used, deleted
+tabbox box cpus=4 mem=4096 for=6h                                            # one that stays for a while
+tabbox box rm box-k3x9f2ma
+```
+
+## Borrow a browser tab from somebody else
 
 1. `tabbox new` prints a link and an `ssh` command. (The setup above installs `tabbox`.)
 2. Send the link. The other person opens it and presses **Share this tab**.
@@ -47,7 +98,7 @@ code that works once: run it on the computer you type from.
 Add `cpus=8 mem=4096` to `tabbox new` for another size (default: 4 CPUs, 2 GB; two cores and half of the memory always
 stay free). A link from `tabbox new` is for one tab.
 
-The person who lends the computer sees how busy it is and with what, and can pause everything or stop it.
+The person who lends the computer sees how busy it is, not what runs, and can pause everything or stop it.
 
 ![The page of a shared device: how busy it is, and Pause](docs/shared.png)
 
@@ -87,7 +138,23 @@ ssh ── ProxyCommand (small Node script) ──wss──► Durable Object �
   Passwords are off.
 - The first tab that uses a name owns it. Another computer cannot take it.
 
+### How a connection is protected
+
+- **Nothing to attack from outside.** Every device calls out to the relay. `tabbox-host` also listens for clients on the
+  same network or tailnet, because that is faster. That port answers only to an order signed with your key; anybody else
+  gets silence.
+- **The relay cannot take the place of a device.** The link holds a secret after the `#`, which a browser never sends. Each
+  device uses it to seal its SSH host key, and your `ssh` accepts only that key.
+- **Keys only, and post-quantum.** No passwords. The keys of a session are agreed with ML-KEM or NTRU Prime.
+- **Orders are signed.** A new box, or deleting one, needs your SSH key, a fresh time and a number that works once.
+
+What the relay does see: the names of your devices, their size and load, and when they connect.
+
 ## Who can see what
+
+- **The owner of a computer with `tabbox-host`:** sees how busy it is. It shows no commands and no files, and keeps no
+  record of them. But it is their hardware: they can open the VM if they want to. The same rule as for a tab: no secrets.
+- **Your traffic** leaves from the address of the computer that you borrowed, when it runs `tabbox-host`.
 
 - **The person who lends the tab is safe from you:** you get a Linux machine inside the browser's sandbox. It has no
   access to their files, tabs or local network, and its traffic leaves from the Worker, not from their address.
@@ -123,7 +190,7 @@ old links to stop working. There is also a limit per IP address: 120 connections
 browsers give a page the memory it needs only on HTTPS or localhost.
 
 `npm test` drives a real Chrome tab with the real `ssh` and `scp` (`BASE=https://...` tests a deployed site). `npm run
-test:cli` tests the `tabbox` command; it writes to `~/.ssh`, so run it on a throwaway machine.
+test:cli` tests the `tabbox` command and `npm run test:host` tests `tabbox-host` (GitHub runs it on Linux and Windows for each change); it writes to `~/.ssh`, so run it on a throwaway machine.
 
 ## Limits
 
@@ -154,7 +221,10 @@ Compute, same server. "Small" is the setup a Durable Object can run (no JIT, 1 C
 | Shell loop, 200,000 turns (native: bash, others: ash) | 0.35 s | 5.5 s | 16 s |
 | Python loop, 3 million turns (in the real tab) | 0.07 s | 3.5 s | not measured |
 
-On a Mac (M4 Max, Chrome, the live site, 2026-12-24): a new device is ready in 4-7 s, a Python loop of 3 million turns takes
+With `tabbox-host` on a Mac (M4 Max, 2026-12-25): from off to a shell in 0.26 s, a new Linux in 0.4 s, and a Python loop
+of 3 million turns in 0.19 s (0.23 s on the Mac itself, with its own Python).
+
+In a tab, on a Mac (M4 Max, Chrome, the live site, 2026-12-24): a new device is ready in 4-7 s, a Python loop of 3 million turns takes
 about 2.1 s (0.15 s without the tab), and `npm install express` takes 15 s. 200 tiny jobs with `tabbox map` on three devices take 3.6 s.
 
 The same Mac with [TinyARM](https://trylle.com/xlab/tinyarm) as the engine, 1 CPU, best of 3:
