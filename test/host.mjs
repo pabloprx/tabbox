@@ -31,7 +31,7 @@ try {
   const name = (await list()).match(/(\S+)\.tab/)[1], ssh = `ssh ${name}.tab`;
   await step("a stranger at the relay cannot start it", async () => {
     const ws = new WebSocket(`${BASE.replace(/^http/, "ws")}/box/${name}/ssh`);
-    await new Promise((ok, no) => { ws.onopen = () => ws.send(Buffer.from("SSH-2.0-stranger\r\n")); ws.onclose = ok; ws.onmessage = (e) => typeof e.data !== "string" && no(new Error("an answer")); // text is the relay itself });
+    await new Promise((ok, no) => { ws.onopen = () => ws.send(Buffer.from("SSH-2.0-stranger\r\n")); ws.onclose = ok; ws.onmessage = (e) => typeof e.data !== "string" && no(new Error("an answer")); });
     assert.match(await sh(`${host} status`), new RegExp(`${name} +off `));
   });
   await step("from off to a command", async () => { assert.equal(await sh(`${ssh} hostname`), name); });
