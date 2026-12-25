@@ -21,7 +21,7 @@ try {
   const invited = await sh(`${tb} invite`), link = invited.match(/^http\S+#pool\S+$/m)[0];
   await step("install and join", async () => {
     // The output is shown as it comes: this is the slow part.
-    const live = (cmd, args) => new Promise((ok, no) => spawn(cmd, args, { env, stdio: ["ignore", "inherit", "inherit"], timeout: 400_000 }).on("exit", (c, s) => (c === 0 ? ok() : no(new Error(`join: ${c ?? s}`)))));
+    const live = (cmd, args) => new Promise((ok, no) => spawn(cmd, args, { env, stdio: ["ignore", "inherit", "inherit"], timeout: 600_000 }).on("exit", (c, s) => (c === 0 ? ok() : no(new Error(`join: ${c ?? s}`)))));
     await (WIN
       ? live("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `& ([scriptblock]::Create((irm ${BASE}/host.ps1))) '${link}' cpus=2 mem=2048 boxes=2 battery=yes -y; exit $LASTEXITCODE`])
       : live("bash", ["-c", `curl -fsSL ${BASE}/host | sh -s -- '${link}' cpus=2 mem=2048 boxes=2 -y`]));

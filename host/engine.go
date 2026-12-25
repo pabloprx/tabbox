@@ -89,6 +89,9 @@ func (e engine) install() error {
 func (e engine) run(env []string, args ...string) (string, error) {
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer stop()
+	return e.runCtx(ctx, env, args...)
+}
+func (e engine) runCtx(ctx context.Context, env []string, args ...string) (string, error) {
 	at := min(2, len(args)) // the flag goes after the subcommand
 	args = append(append(append([]string{}, args[:at]...), "--state-dir", in("state")), args[at:]...)
 	c := exec.CommandContext(ctx, filepath.Join(e.dir(), "smolvm"+exe), args...)
@@ -117,6 +120,64 @@ func (e engine) run(env []string, args ...string) (string, error) {
 	}
 	return string(b), nil
 }
+
+// start starts a machine. On Windows about 1 start in 10 stopped for good in the middle of its first disk work
+// (measured on GitHub's runners). So a start that makes no progress is killed and done again. The last try has only the long limit.
+func (e engine) start(env []string, name string) error {
+	for try := 1; ; try++ {
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
+		if try < 4 {
+			go e.watch(ctx, stop, name)
+		}
+		_, err := e.runCtx(ctx, env, "machine", "start", "--name", name)
+		stuck := ctx.Err() == context.Canceled
+		stop()
+		if err == nil || !stuck {
+			return err
+		}
+		if pid := e.pid(name); pid > 0 {
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+			}
+		}
+		short, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		e.runCtx(short, nil, "machine", "stop", "--name", name)
+		stop()
+	}
+}
+
+// watch calls stuck when the machine did nothing for about 30 s: no work, and no new byte in its file cache.
+func (e engine) watch(ctx context.Context, stuck func(), name string) {
+	last, same := int64(-1), 0
+	for same < 4 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(8 * time.Second):
+		}
+		var s struct {
+			CPU    float64 `json:"cpu_percent"`
+			Memory struct {
+				Cached int64 `json:"cached_bytes"`
+			} `json:"memory"`
+		}
+		short, stop := context.WithTimeout(ctx, 8*time.Second)
+		out, err := e.runCtx(short, nil, "machine", "stats", "--name", name, "--json")
+		stop()
+		if err == nil {
+			json.Unmarshal([]byte(out), &s)
+		}
+		if s.Memory.Cached == last && s.CPU < 10 || err != nil {
+			same++
+		} else {
+			last, same = s.Memory.Cached, 0
+		}
+	}
+	if debug {
+		fmt.Fprintln(os.Stderr, "stuck:", name)
+	}
+	stuck()
+}
 func tail(s string) string { s = strings.TrimSpace(s); return s[max(0, len(s)-600):] }
 
 const tools = "openssh-server git curl wget ca-certificates python3 python3-venv python3-pip build-essential procps less jq ripgrep unzip xz-utils tmux sudo rsync iproute2"
@@ -131,11 +192,17 @@ func (e engine) template() error {
 	setup := "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends " + tools + " >/tmp/apt.log 2>&1 || { tail -5 /tmp/apt.log; exit 1; }; rm -f /tmp/apt.log /etc/ssh/ssh_host_*; apt-get clean; rm -rf /var/lib/apt/lists/*"
 	for _, a := range [][]string{
 		{"machine", "create", "--name", "base", "--image", "node:24-trixie-slim", "--cpus", strconv.Itoa(min(4, runtime.NumCPU())), "--mem", "1024", "--block-private", "--init", setup, "--", "sleep", "infinity"},
-		{"machine", "start", "--name", "base"},
+		{"machine", "start"},
 		{"machine", "stop", "--name", "base"},
 		{"pack", "create", "--from-vm", "base", "-o", in("base")},
 	} {
-		if _, err := e.run(nil, a...); err != nil {
+		var err error
+		if a[1] == "start" {
+			err = e.start(nil, "base")
+		} else {
+			_, err = e.run(nil, a...)
+		}
+		if err != nil {
 			return err
 		}
 	}

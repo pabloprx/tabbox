@@ -181,7 +181,7 @@ func (d *Daemon) up(m *Machine) error {
 	}
 	m.Made, m.SetCPUs, m.SetMem, m.Lent, m.GPU = true, cpus, mem, lent, c.GPU
 	d.persist()
-	if _, err := e.run(env, "machine", "start", "--name", m.Name); err != nil {
+	if err := e.start(env, m.Name); err != nil {
 		return err
 	}
 	pid := e.pid(m.Name)
