@@ -29,7 +29,7 @@ try {
   const name = (await list()).match(/(\S+)\.tab/)[1], ssh = `ssh ${name}.tab`;
   await step("from off to a command", async () => { assert.equal(await sh(`${ssh} hostname`), name); });
   await step("run", async () => { assert.equal(await sh(`${tb} run nproc 2>/dev/null`), "2"); });
-  await step("map: 60 jobs in order", async () => { assert.equal(await sh(`seq 60 | ${tb} map 'echo $(({} * 2))' 2>/dev/null`), Array.from({ length: 60 }, (_, i) => (i + 1) * 2).join("\n")); });
+  await step("map: 60 jobs in order", async () => { assert.equal(await sh(`seq 60 | ${tb} map 'expr {} + {}' 2>/dev/null`), Array.from({ length: 60 }, (_, i) => (i + 1) * 2).join("\n")); });
   await step("what is in it", () => sh(`${ssh} 'node -v; python3 -V; gcc -dumpversion; git --version; df -h / | tail -1' | paste -sd, -`));
   for (const [how, more] of [["direct", {}], ["relay", { TABBOX_DIRECT: "no" }]]) {
     await step(`${how}: 3 new connections`, async () => { for (let i = 0; i < 3; i++) await sh(`ssh -o ControlPath=none ${name}.tab true`, more); });

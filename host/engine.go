@@ -130,6 +130,15 @@ func (e engine) template() error {
 			return err
 		}
 	}
+	// It also writes a program that runs the image. On Windows both names have .exe in them.
+	all, _ := filepath.Glob(in("base*"))
+	for _, f := range all {
+		if !strings.HasSuffix(f, ".smolmachine") {
+			os.Remove(f)
+		} else if f != in("base.smolmachine") {
+			return os.Rename(f, in("base.smolmachine"))
+		}
+	}
 	return nil
 }
 
