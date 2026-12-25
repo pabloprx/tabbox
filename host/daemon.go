@@ -144,16 +144,7 @@ func (d *Daemon) up(m *Machine) error {
 		cpus, mem, disk = c.CPUs, c.Mem, c.Disk
 	}
 	e := d.engine
-	// What the owner lends: the value is in the environment of the VM's process on this side, the machine gets a placeholder.
-	var env, creds []string
-	var lent []Lend
-	for _, l := range c.Lend {
-		if v, err := os.ReadFile(in("keys", l.Name)); err == nil {
-			env = append(env, l.Name+"="+string(v))
-			creds = append(creds, "--credential", credName(l)+"="+l.Name+"@"+l.Host)
-			lent = append(lent, l)
-		}
-	}
+	env, creds, lent := c.keys()
 	if !m.Made {
 		// The denied address is public, but inside Azure it is the service of the host. IPv6: the other devices of a home have public addresses.
 		a := []string{"machine", "create", "--name", m.Name, "--from", in("base.smolmachine"), "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem), "--storage", strconv.Itoa(disk), "--block-private", "--deny-cidr", "168.63.129.16/32", "--deny-cidr", "::/0", "-p", fmt.Sprintf("127.0.0.1:%d:22", m.Port), "-e", "TABBOX_PUB=" + c.Pub}
@@ -165,6 +156,9 @@ func (d *Daemon) up(m *Machine) error {
 		a := []string{"machine", "update", "--name", m.Name}
 		if cpus != m.SetCPUs || mem != m.SetMem {
 			a = append(a, "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem))
+		}
+		if c.GPU != m.GPU {
+			a = append(a, map[bool]string{true: "--gpu", false: "--no-gpu"}[c.GPU])
 		}
 		if len(a) > 4 {
 			if _, err := e.run(nil, a...); err != nil {
@@ -213,6 +207,48 @@ func (d *Daemon) up(m *Machine) error {
 	d.mu.Unlock()
 	d.tell()
 	return nil
+}
+
+// keys is what the owner lends: the value goes to the environment of the VM's process on this side, the machine gets a placeholder.
+func (c Config) keys() (env, creds []string, lent []Lend) {
+	for _, l := range c.Lend {
+		if v, err := os.ReadFile(in("keys", l.Name)); err == nil {
+			env = append(env, l.Name+"="+string(v))
+			creds = append(creds, "--credential", credName(l)+"="+l.Name+"@"+l.Host)
+			lent = append(lent, l)
+		}
+	}
+	return
+}
+
+// give hands new keys, and new values of old ones, to a machine that is running. The first key needs a start, because
+// only then the VM gets the certificates: the machine is turned off if nobody uses it, or gets the key at its next start.
+func (d *Daemon) give(m *Machine, c Config) {
+	if !m.mu.TryLock() {
+		return // it starts or stops now
+	}
+	d.mu.Lock()
+	on, free := m.pid != 0, m.clients == 0 && m.load < 0.05
+	d.mu.Unlock()
+	env, creds, lent := c.keys()
+	if first := len(m.Lent) == 0; !on || first || len(creds) == 0 || slices.Equal(lent, m.Lent) {
+		m.mu.Unlock()
+		if on && first && len(creds) > 0 && free {
+			d.down(m)
+		}
+		return
+	}
+	defer m.mu.Unlock()
+	if _, err := d.engine.run(env, append([]string{"machine", "credentials", "add", "--name", m.Name}, creds...)...); err != nil {
+		log.Print(m.Name, ": ", err)
+		return
+	}
+	m.Lent = lent
+	d.persist()
+	// For the next SSH sessions.
+	if _, err := d.engine.run(env, "machine", "exec", "--name", m.Name, "--", "sh", "-c", environment); err != nil {
+		log.Print(m.Name, ": ", err)
+	}
 }
 
 func credName(l Lend) string { return strings.ToLower(strings.ReplaceAll(l.Name, "_", "-")) }
@@ -397,7 +433,7 @@ func daemon(c Config) error {
 				d.cfg = n
 				d.mu.Unlock()
 				// Only what a running machine cannot take over is a reason to turn it off: it can have a quiet job.
-				if old.CPUs != n.CPUs || old.Mem != n.Mem || old.GPU != n.GPU || !slices.Equal(old.Lend, n.Lend) {
+				if old.CPUs != n.CPUs || old.Mem != n.Mem || old.GPU != n.GPU {
 					d.restartIdle()
 				}
 				d.takeBack(n)
@@ -444,7 +480,9 @@ func (d *Daemon) end() {
 // takeBack turns off every machine with a key that is not lent any more, also a busy one.
 func (d *Daemon) takeBack(c Config) {
 	for _, m := range d.list() {
-		if slices.ContainsFunc(m.Lent, func(l Lend) bool { return !slices.Contains(c.Lend, l) }) {
+		if slices.ContainsFunc(m.Lent, func(l Lend) bool {
+			return !slices.ContainsFunc(c.Lend, func(k Lend) bool { return k.Name == l.Name && k.Host == l.Host })
+		}) {
 			d.down(m)
 		}
 	}
@@ -502,6 +540,7 @@ func (d *Daemon) look(c Config, online bool) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			d.give(m, c)
 			l, err := d.engine.load(m.Name, max(1, m.SetCPUs))
 			d.mu.Lock()
 			if m.pid == 0 {

@@ -233,12 +233,15 @@ func (e engine) template() error {
 	return nil
 }
 
+// environment writes what each SSH session gets: the placeholders of the lent keys, and the certificates for them.
+const environment = `umask 077; env | grep -vE '^(PATH|HOME|PWD|OLDPWD|SHLVL|_|HOSTNAME|TERM|TABBOX_PUB)=' > /root/.ssh/environment || true`
+
 // boot is the first program of a machine. Keys that a person adds later stay.
 const boot = `set -e; umask 077
 mkdir -p /root/.ssh /run/sshd
 [ -s /root/.ssh/authorized_keys ] || echo "ssh-ed25519 $TABBOX_PUB" > /root/.ssh/authorized_keys
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -C '' -f /etc/ssh/ssh_host_ed25519_key
-env | grep -vE '^(PATH|HOME|PWD|OLDPWD|SHLVL|_|HOSTNAME|TERM|TABBOX_PUB)=' > /root/.ssh/environment || true
+` + environment + `
 exec /usr/sbin/sshd -D -h /etc/ssh/ssh_host_ed25519_key -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password -o UsePAM=no -o PermitUserEnvironment=yes -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256 -o UseDNS=no -o MaxSessions=64 -o MaxStartups=64 -o PerSourcePenalties=no`
 
 // ours: is it still smolvm? The system gives the number of a process that ended to another program.

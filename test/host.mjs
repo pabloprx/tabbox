@@ -106,6 +106,13 @@ try {
     const o = await sh(`${ssh} 'echo "$LEND_TEST"; curl -s -H "X-Key: $LEND_TEST" https://httpbingo.org/headers; curl -s -H "X-Key: $LEND_TEST" https://postman-echo.com/headers; env; cat /proc/1/environ | tr "\\0" "\\n"'`);
     assert.match(o, /^SMOL_PLACEHOLDER/);
     assert.ok(!o.includes(env.LEND_TEST), "the value is in the machine");
+    // Only a site that checks the key can say that it got the real one: an echo of it is masked. Then a new value for the same key.
+    const up = async () => Number(await sh(`ssh -o ControlPath=none ${name}.tab 'cut -d. -f1 /proc/uptime'`)), was = await up();
+    for (const pw of ["first1", "second2"]) {
+      await sh(`${host} lend LEND_TEST httpbingo.org`, { LEND_TEST: Buffer.from(`u:${pw}`).toString("base64") });
+      await until(async () => (await sh(`ssh -o ControlPath=none ${name}.tab 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Basic $LEND_TEST" https://httpbingo.org/basic-auth/u/${pw}'`)) === "200", 60_000, `the key works: ${pw}`);
+    }
+    assert.ok(await up() > was, "a new value needs no restart");
     await sh(`${host} set idle=10m`);
   });
   await step("a key that is taken back is gone, also from a busy machine", async () => {

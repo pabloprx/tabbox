@@ -31,7 +31,11 @@ tabbox-host lend <NAME> <host>     let it use an API key for one site; it never 
 tabbox-host unlend <NAME>
 tabbox-host leave                  stop sharing and delete everything`
 
-type Lend struct{ Name, Host string }
+// Lend is a key for one site. At makes a new value of the same key a new one.
+type Lend struct {
+	Name, Host string
+	At         int64
+}
 
 // Config is what the owner of this computer decided. The CLI writes it, the daemon reads it again when it changes.
 type Config struct {
@@ -255,7 +259,11 @@ func main() {
 		join(args[0], args[1:])
 	case "set":
 		need()
+		had := c.GPU
 		check(c.apply(args))
+		if c.GPU != had && slices.Contains(gpu(true), "--cuda") {
+			check(errors.New("an NVIDIA card needs a new machine: tabbox-host leave, then join with gpu=yes or gpu=no"))
+		}
 		check(save(file, c))
 		fmt.Println(c.String())
 	case "pause", "continue":
@@ -276,9 +284,9 @@ func main() {
 			check(errors.New("no key given"))
 		}
 		check(write(in("keys", args[0]), []byte(value)))
-		c.Lend = append(slices.DeleteFunc(c.Lend, func(l Lend) bool { return l.Name == args[0] }), Lend{args[0], args[1]})
+		c.Lend = append(slices.DeleteFunc(c.Lend, func(l Lend) bool { return l.Name == args[0] }), Lend{args[0], args[1], time.Now().UnixNano()})
 		check(save(file, c))
-		fmt.Printf("Lent. It works only for %s, and the machine sees a placeholder. A machine that is in use gets it at its next start.\n", args[1])
+		fmt.Printf("Lent. It works only for %s, and the machine sees a placeholder. If it is in use now, it can need its next start for the first key.\n", args[1])
 	case "unlend":
 		need()
 		if len(args) != 1 || !envRe.MatchString(args[0]) {
