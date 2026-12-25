@@ -150,7 +150,8 @@ func (d *Daemon) up(m *Machine) error {
 		}
 	}
 	if !m.Made {
-		a := []string{"machine", "create", "--name", m.Name, "--from", in("base.smolmachine"), "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem), "--storage", strconv.Itoa(c.Disk), "--block-private", "-p", fmt.Sprintf("127.0.0.1:%d:22", m.Port), "-e", "TABBOX_PUB=" + c.Pub}
+		// The denied address is public, but inside Azure it is the service of the host.
+		a := []string{"machine", "create", "--name", m.Name, "--from", in("base.smolmachine"), "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem), "--storage", strconv.Itoa(c.Disk), "--block-private", "--deny-cidr", "168.63.129.16/32", "-p", fmt.Sprintf("127.0.0.1:%d:22", m.Port), "-e", "TABBOX_PUB=" + c.Pub}
 		a = append(append(append(a, gpu(c.GPU)...), creds...), "--", "sh", "-c", boot)
 		if _, err := e.run(env, a...); err != nil {
 			return err

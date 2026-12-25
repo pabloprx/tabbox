@@ -179,7 +179,11 @@ func startService() error {
 		if _, err := quiet("systemctl", "--user", "enable", "--now", "tabbox-host"); err != nil {
 			return err
 		}
-		if _, err := quiet("loginctl", "enable-linger"); err != nil {
+		_, err := os.Stat("/var/lib/systemd/linger/" + os.Getenv("USER"))
+		if err != nil {
+			_, err = quiet("loginctl", "enable-linger")
+		}
+		if err != nil {
 			fmt.Println("It stops when you log out. To keep it: sudo loginctl enable-linger", os.Getenv("USER"))
 		}
 		return nil
