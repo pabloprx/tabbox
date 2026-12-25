@@ -3,7 +3,7 @@
 //   ssh -o ProxyCommand="node tab-ssh.mjs %h" root@<name>.tab
 // Also the `tabbox` command (see HELP).
 import { execFileSync, spawn } from "node:child_process";
-import { createDecipheriv, createHash, createHmac, createPrivateKey, randomBytes, randomInt, sign } from "node:crypto";
+import { createDecipheriv, createHash, createHmac, createPrivateKey, randomBytes, randomInt, sign, timingSafeEqual } from "node:crypto";
 import { connect as dial } from "node:net";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -30,7 +30,11 @@ function siteKey() {
   if (process.env.TABBOX_KEY || process.platform !== "darwin") return process.env.TABBOX_KEY;
   try { return execFileSync("security", ["find-generic-password", "-a", "tabbox", "-s", new URL(base).hostname, "-w"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch {}
 }
-const fail = (why, code = 1) => { console.error(`tabbox: ${why}`); process.exit(code); };
+/** Text from the site or a device: no control characters, so it cannot play with the terminal. */
+const plain = (t) => String(t).replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+const fail = (why, code = 1) => { console.error(`tabbox: ${plain(why)}`); process.exit(code); };
+/** A name goes to ssh as an argument, so one that starts with "-" would be an option. Every name from outside passes here. */
+const NAME = /^[a-z0-9][a-z0-9-]{7,47}$/, HOSTKEY = /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/;
 const pubKey = () => { try { return readFileSync(`${homedir()}/.ssh/tabbox_ed25519.pub`, "utf8").split(" ")[1].trim(); } catch { fail(`no key yet: curl -fsSL ${base}/setup | sh`); } };
 const random = (n) => Array.from({ length: n }, () => "abcdefghijkmnpqrstuvwxyz23456789"[randomInt(32)]).join("");
 const poolFile = `${homedir()}/.ssh/tabbox.pool`;
@@ -45,7 +49,7 @@ function unseal(d) {
     const b = Buffer.from(d.seal, "base64"), key = createHash("sha256").update(`tabbox seal ${poolSecret()}`).digest();
     const c = createDecipheriv("aes-256-gcm", key, b.subarray(0, 12)).setAuthTag(b.subarray(-16));
     const s = JSON.parse(Buffer.concat([c.update(b.subarray(12, -16)), c.final()]).toString());
-    return poolSecret() && s.name === d.name && /^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(s.hostkey) ? s : null;
+    return poolSecret() && s.name === d.name && HOSTKEY.test(s.hostkey) ? s : null;
   } catch { return null; }
 }
 const knownFile = `${homedir()}/.ssh/tabbox.known`, directFile = `${homedir()}/.ssh/tabbox.direct`;
@@ -59,7 +63,8 @@ function trust(devices) {
     const s = unseal(d), host = `${d.name}.tab`, l = s && `${host} ssh-ed25519 ${s.hostkey}`;
     if (s && !known.has(host)) known.set(host, l);
     d.safe = !!s && known.get(host) === l;
-    if (d.safe) direct[d.name] = s.direct.filter((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)).slice(0, 6);
+    // An entry here, even an empty one, says that the device is a computer with tabbox-host.
+    if (d.safe && s.native) direct[d.name] = s.direct.filter((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)).slice(0, 6);
   }
   if (JSON.stringify([[...known], direct]) === before) return devices;
   replaceFile(knownFile, `${[...known.values()].slice(-500).join("\n")}\n`);
@@ -76,11 +81,14 @@ function order(what) {
   const nonce = randomBytes(16).toString("hex"), body = Buffer.from(JSON.stringify({ ...what, at: Date.now(), nonce }));
   return { nonce, line: `TABBOX1 ${body.toString("base64")} ${sign(null, Buffer.concat([Buffer.from("tabbox1\n"), body]), key).toString("base64")}\n` };
 }
+/** Proves an answer of tabbox-host: only the device and we know the secret of the link. */
+const proof = (...what) => createHmac("sha256", poolSecret()).update(what.join("\n")).digest("hex");
+const HELLO = (nonce) => `TABBOX1 ${proof(nonce)}\n`;
 /** A direct connection to a device on this network or tailnet, or null. The answer proves that it is the device and not another computer with its address. */
 async function near(name) {
   const all = directTo()[name] ?? [];
   if (!all.length || process.env.TABBOX_DIRECT === "no") return null;
-  const { nonce, line } = order({ do: "ssh", name }), want = `TABBOX1 ${createHmac("sha256", poolSecret()).update(nonce).digest("hex")}\n`;
+  const { nonce, line } = order({ do: "ssh", name }), want = HELLO(nonce);
   const socks = [];
   const one = (addr) => new Promise((ok, no) => {
     const [host, port] = addr.split(":"), s = dial({ host, port: Number(port), noDelay: true });
@@ -111,7 +119,8 @@ if (cmd === "invite") {
   const size = rest.length ? ` ${rest.join(" ")}` : "";
   console.log(`A phone, a tablet, or anything with a browser: open this link.\n\n${link}\n`);
   if (process.stdout.isTTY) {
-    const qr = await fetch(`${base}/qr`, { method: "POST", body: link }).then((r) => (r.ok ? r.text() : ""));
+    // Made here: the link holds the secret, and the site must not see it.
+    const qr = await import(new URL("./tabbox-qr.mjs", import.meta.url)).then((m) => m.renderUnicodeCompact(link, { border: 2 }), () => `No QR code. Run this again: curl -fsSL ${base}/setup | sh`);
     // Dark on light, whatever the colors of the terminal: phones do not read the reverse.
     console.log(qr.split("\n").map((l) => `\x1b[38;5;16;48;5;231m${l}\x1b[0m`).join("\n"));
   }
@@ -132,7 +141,7 @@ if (cmd === "new") {
 }
 if (cmd === "add") {
   const [box, code] = rest;
-  if (!/^[a-z0-9-]{8,48}$/.test(box ?? "") || !code) fail("usage: tabbox add <name> <code>", 2);
+  if (!NAME.test(box ?? "") || !code) fail("usage: tabbox add <name> <code>", 2);
   const ws = new WebSocket(`${base.replace(/^http/, "ws")}/box/${box}/ssh`), line = `TABBOX-ADD ${code} ${pubKey()}`;
   const ok = await new Promise((done) => {
     ws.binaryType = "arraybuffer";
@@ -147,15 +156,15 @@ if (cmd === "add") {
   process.exit(0);
 }
 const isOnline = async (n) => (await (await fetch(`${base}/box/${n}`)).json()).online;
-const mine = () => { try { return [...new Set(readFileSync(made, "utf8").split("\n").filter(Boolean))].slice(-50); } catch { return []; } };
+const mine = () => { try { return [...new Set(readFileSync(made, "utf8").split("\n").filter(Boolean))].filter((n) => NAME.test(n)).slice(-50); } catch { return []; } };
 /** The devices of the cloud, then the single tabs. */
 const status = async () => {
-  const cloud = pool() ? trust(await (await fetch(`${base}/pool/${pool()}`)).json()) : [], known = new Set(cloud.map((d) => d.name));
-  const single = await Promise.all(mine().filter((n) => !known.has(n)).map(async (name) => ({ name, on: await isOnline(name) })));
-  return [...cloud.map((d) => ({ ...d, on: true })), ...single];
+  const cloud = pool() ? trust((await (await fetch(`${base}/pool/${pool()}`)).json()).filter((d) => NAME.test(d.name))) : [], known = new Set(cloud.map((d) => d.name));
+  const single = await Promise.all(mine().filter((n) => !known.has(n)).map(async (name) => ({ name, on: await isOnline(name), safe: true })));
+  return [...cloud.map((d) => ({ ...d, on: true, cloud: true })), ...single];
 };
 /** Devices for work: awake, and not a box, which is there for one job. A device of the cloud must prove who it is. */
-const usable = (b) => b.on && !b.still && !b.box && (b.safe || !b.kind);
+const usable = (b) => b.on && !b.still && !b.box && b.safe === true;
 const online = async () => { const l = (await status()).filter(usable).map((b) => b.name); return l.length ? l : fail("no device is online. Add one: tabbox invite"); };
 const quote = (a) => `'${a.replaceAll("'", `'\\''`)}'`;
 /** Run a command in a tab. Resolves with the exit code (255: the connection failed) and what it printed. */
@@ -167,12 +176,20 @@ const inTab = (n, command, { input, onLine } = {}) => new Promise((done) => {
   if (input) { p.stdin.on("error", () => {}); p.stdin.end(input); }
   p.on("close", (code) => done({ code: code ?? 255, out: Buffer.concat(out), err: Buffer.concat(err) }));
 });
-/** Sends an order through the relay, which cannot make or change one. */
+/** Sends an order through the relay, which cannot make or change one, nor the answer. */
 const ask = (host, what) => new Promise((done) => {
   const ws = new WebSocket(`${base.replace(/^http/, "ws")}/box/${host}/ssh`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => ws.send(Buffer.from(order(what).line));
-  ws.onmessage = (e) => { if (typeof e.data !== "string") done(JSON.parse(Buffer.from(e.data).toString())); };
+  const { nonce, line } = order(what);
+  ws.onopen = () => ws.send(Buffer.from(line));
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") return;
+    let a = {};
+    try { a = JSON.parse(Buffer.from(e.data).toString()); } catch {}
+    if (a?.error) return done({ error: plain(a.error) });
+    const good = typeof a?.proof === "string" && a.proof.length === 64 && timingSafeEqual(Buffer.from(a.proof), Buffer.from(proof("answer", nonce, a.name, a.hostkey)));
+    done(good && /^box-[a-z0-9]{8}$/.test(a.name) && HOSTKEY.test(a.hostkey) ? a : { error: `the answer is not from ${host}. NOT USED` });
+  };
   ws.onclose = ws.onerror = () => done({ error: `${host} does not answer` });
 });
 async function newBox(opts) {
@@ -185,7 +202,7 @@ async function newBox(opts) {
   if (!hosts.length) fail("boxes need a computer with tabbox-host. See: tabbox invite");
   let why = "";
   for (const h of hosts) {
-    const r = await ask(h.name, { do: "box", ...o });
+    const r = await ask(h.name, { do: "box", name: h.name, ...o });
     if (r.name) {
       appendFileSync(knownFile, `${r.name}.tab ssh-ed25519 ${r.hostkey}\n`);
       const d = directTo();
@@ -222,7 +239,7 @@ if (cmd === "once") {
 if (cmd === "list") {
   const all = await status();
   if (!all.length) fail("no devices yet. Add one: tabbox invite");
-  for (const b of all) console.log(`${b.on ? "online " : "offline"} ${`${b.name}.tab`.padEnd(28)}${b.kind ? ` ${b.cpus} CPU${b.cpus > 1 ? "s" : ""}, ${b.memory} MB, ${b.still || `${Math.round(b.load * 100)}% busy`}${b.native ? ", full speed" : ""}${b.safe ? "" : ", NOT USED: open the new link of `tabbox invite` on it"}` : ""}`.trimEnd());
+  for (const b of all) console.log(plain(`${b.on ? "online " : "offline"} ${`${b.name}.tab`.padEnd(28)}${b.cloud ? ` ${b.cpus} CPU${b.cpus > 1 ? "s" : ""}, ${b.memory} MB, ${b.still || `${Math.round(b.load * 100)}% busy`}${b.native ? ", full speed" : ""}${b.safe ? "" : ", NOT USED: open the new link of `tabbox invite` on it"}` : ""}`).trimEnd());
   process.exit(0);
 }
 if (cmd === "run") {
@@ -235,7 +252,7 @@ if (cmd === "run") {
 }
 if (cmd === "open") {
   const n = (rest[0] ?? "").replace(/\.tab$/, ""), port = Number(rest[1]);
-  if (!/^[a-z0-9-]{8,48}$/.test(n) || !(port > 0 && port < 65536)) fail("usage: tabbox open <name> <port>", 2);
+  if (!NAME.test(n) || !(port > 0 && port < 65536)) fail("usage: tabbox open <name> <port>", 2);
   // A connection of its own: a shared one would keep the port after Ctrl+C.
   const p = spawn("ssh", ["-N", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`, `${n}.tab`], { stdio: "inherit" });
   console.log(`http://localhost:${port}  (Ctrl+C to stop)`);
@@ -361,12 +378,19 @@ if (cmd === "map") {
   console.error(`tabbox: ${done}/${lines.length} done${failed ? `, ${failed} failed` : ""} (${Object.entries(where).map(([n, c]) => `${n} ${c}`).join(", ")})`);
   process.exit(done < lines.length || failed ? 1 : 0);
 }
-if (!cmd || !/^[a-z0-9-]{8,48}(\.tab)?$/.test(cmd)) { console.error(HELP); process.exit(cmd === "help" ? 0 : 2); }
+if (!cmd || !NAME.test(cmd.replace(/\.tab$/, ""))) { console.error(HELP); process.exit(cmd === "help" ? 0 : 2); }
 
 const name = (process.argv[2] ?? "").replace(/\.tab$/, "");
 let ws;
+// ssh takes the first host key of a name that it does not know. That is fine for a single tab, which we asked for by name,
+// but a device of the cloud must have shown its sealed key first. If not, the relay could give us its own.
+const pinned = () => { try { return readFileSync(knownFile, "utf8").split("\n").some((l) => l.startsWith(`${name}.tab `)); } catch { return false; } };
+if (poolSecret() && !mine().includes(name) && !pinned()) {
+  await status().catch(() => {});
+  if (!pinned()) { console.error(`tabbox: ${name}: not one of your devices. A device of yours: open the new link of \`tabbox invite\` on it. A tab of another person: tabbox add`); process.exit(1); }
+}
 // Exit by hand: a WebSocket takes up to 10 s to finish closing.
-const end = (code, why = "") => process.stderr.write(why && `tabbox: ${name}: ${why}\n`, () => process.stdout.write("", () => process.exit(code)));
+const end = (code, why = "") => process.stderr.write(why && `tabbox: ${name}: ${plain(why)}\n`, () => process.stdout.write("", () => process.exit(code)));
 /**
  * The next commands should not wait for a handshake: leave a connection open behind this one, for 5 minutes. ssh finds it
  * by its ControlPath. It is not this connection, because ssh hides the errors of a ProxyCommand that stays behind.
@@ -381,9 +405,22 @@ function keepOneOpen() {
 }
 function connect(tries) {
   let refused = false;
+  // A computer with tabbox-host starts nothing before it saw a signed order. Its proof comes before the first byte of SSH.
+  const asked = name in directTo() ? order({ do: "ssh", name }) : null, want = asked && HELLO(asked.nonce);
+  let got = Buffer.alloc(0), open = !asked;
+  const heard = (b) => {
+    if (open) return process.stdout.write(b);
+    got = Buffer.concat([got, b]);
+    if (got[0] === 123) return got.includes(10) && end(1, JSON.parse(got.toString()).error); // "{": it says why not
+    if (got.length < want.length) return;
+    if (got.subarray(0, want.length).toString() !== want) return end(1, "the answer is not from this device. NOT USED");
+    open = true;
+    process.stdout.write(got.subarray(want.length));
+  };
   ws = new WebSocket(`${base.replace(/^http/, "ws")}/box/${name}/ssh`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
+    if (asked) ws.send(Buffer.from(asked.line));
     keepOneOpen();
     process.stdin.on("data", (b) => {
       ws.send(b);
@@ -394,7 +431,7 @@ function connect(tries) {
     process.stdin.on("end", () => ws.close(1000));
   };
   // Binary: SSH. Text: the relay's last word, why it hangs up ("" = the session ended).
-  ws.onmessage = (e) => (typeof e.data === "string" ? end(e.data ? 1 : 0, e.data) : process.stdout.write(Buffer.from(e.data)));
+  ws.onmessage = (e) => (typeof e.data === "string" ? end(e.data ? 1 : 0, e.data) : heard(Buffer.from(e.data)));
   ws.onclose = (e) => refused || (e.code === 1000 || e.code === 1005 ? end(0) : end(1, e.reason || `connection lost (${e.code})`));
   ws.onerror = async () => {
     refused = true;

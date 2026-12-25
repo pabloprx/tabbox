@@ -39,7 +39,8 @@ jobs:
           (cd out && nohup python -m http.server 8791 >/dev/null 2>&1 &)
           nohup npx wrangler dev --port 8790 >wrangler.log 2>&1 &
           for i in $(seq 60); do curl -fs localhost:8790/setup >/dev/null && break; sleep 1; done
-          node test/host.mjs || { tail -40 wrangler.log; exit 1; }
+          node test/evil.mjs
+          TABBOX_DEBUG=1 node test/host.mjs || { tail -40 wrangler.log; exit 1; }
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test

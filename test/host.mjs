@@ -29,6 +29,11 @@ try {
   }, 700_000);
   await step("in the cloud, at full speed", () => until(async () => /online +\S+\.tab +2 CPUs, 2048 MB, \d+% busy, full speed$/m.test(await list()), 40_000, "the host in the list"));
   const name = (await list()).match(/(\S+)\.tab/)[1], ssh = `ssh ${name}.tab`;
+  await step("a stranger at the relay cannot start it", async () => {
+    const ws = new WebSocket(`${BASE.replace(/^http/, "ws")}/box/${name}/ssh`);
+    await new Promise((ok, no) => { ws.onopen = () => ws.send(Buffer.from("SSH-2.0-stranger\r\n")); ws.onclose = ok; ws.onmessage = () => no(new Error("an answer")); });
+    assert.match(await sh(`${host} status`), new RegExp(`${name} +off `));
+  });
   await step("from off to a command", async () => { assert.equal(await sh(`${ssh} hostname`), name); });
   await step("run", async () => { assert.equal(await sh(`${tb} run nproc 2>/dev/null`), "2"); });
   await step("map: 60 jobs in order", async () => { assert.equal(await sh(`seq 60 | ${tb} map 'expr {} + {}' 2>/dev/null`), Array.from({ length: 60 }, (_, i) => (i + 1) * 2).join("\n")); });
@@ -91,6 +96,12 @@ try {
     assert.ok(!o.includes(env.LEND_TEST), "the value is in the machine");
     await sh(`${host} set idle=10m`);
   });
+  await step("a key that is taken back is gone, also from a busy machine", async () => {
+    const busy = sh(`ssh -o ControlPath=none ${name}.tab 'while :; do :; done'`).catch(() => "ended");
+    await sh(`sleep 2; ${host} unlend LEND_TEST`);
+    assert.equal(await busy, "ended");
+    await until(async () => (await sh(`ssh -o ControlPath=none ${name}.tab 'echo "[$LEND_TEST]"'`)) === "[]", 60_000, "no key");
+  });
   await step("the machine dies: the next command starts it again", async () => {
     const f = join(homedir(), ".tabbox"), exe = WIN ? "smolvm" : "smolvm";
     assert.ok(existsSync(f));
@@ -105,12 +116,20 @@ try {
     await assert.rejects(sh(`${tb} box mem=512`), /allows 2 boxes/);
     await sh(`${tb} box rm ${b2}`);
   });
-  await step("box rm", async () => { await sh(`${tb} box rm ${box}`); await until(async () => !(await list()).includes("box-"), 15_000, "no boxes"); });
+  await step("many orders at once do not pass the limit", async () => {
+    await sh(`${tb} box rm ${box}`);
+    const got = (await Promise.allSettled(Array.from({ length: 6 }, () => sh(`${tb} box mem=512`)))).filter((x) => x.status === "fulfilled").map((x) => x.value.match(/box-\w+/)[0]);
+    assert.equal(got.length, 2);
+    await Promise.all(got.map((b) => sh(`${tb} box rm ${b}`)));
+    return got.join(" ");
+  });
+  await step("box rm", async () => { const b = (await sh(`${tb} box mem=512 2>/dev/null`)).slice(4); await sh(`${tb} box rm ${b}`); await until(async () => !(await list()).includes("box-"), 15_000, "no boxes"); });
   await step("once", async () => { assert.equal(await sh(`${tb} once 'echo hi; exit 3' 2>/dev/null; echo $?`), "hi\n3"); await until(async () => !(await list()).includes("box-"), 15_000, "no boxes"); });
   await step("the time is over: offline; more time: back", async () => {
     await sh(`${host} set for=1m`);
     await until(async () => !/online/.test(await list().catch(() => "")), 90_000, "offline");
     await until(async () => /the time is over/.test(await sh(`${host} status`)), 5000, "the status says why");
+    await assert.rejects(sh(`ssh -o ControlPath=none ${name}.tab true`)); // the direct way too
     await sh(`${host} set for=20h`);
     await until(async () => (await sh(`ssh -o ControlPath=none ${name}.tab echo back`)) === "back", 40_000, "back");
   });

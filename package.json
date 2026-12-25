@@ -10,15 +10,15 @@
     "deploy": "npm run build && wrangler deploy",
     "test": "node test/e2e.mjs",
     "test:cli": "node test/cli.mjs",
+    "test:evil": "node test/evil.mjs",
     "test:host": "node test/host.mjs"
   },
   "dependencies": {
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "@fontsource-variable/geist": "^5.2.5",
     "@fontsource-variable/geist-mono": "^5.2.5",
-    "unkernel": "0.3.0-261211-8c60aa6",
-    "uqr": "0.1.3"
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261119.1",

@@ -48,6 +48,8 @@ type Daemon struct {
 	frozen   string // why, or ""
 	port     int
 	seen     map[string]time.Time // nonces
+	started  time.Time
+	boxes    sync.Mutex // counting the boxes and adding one
 	engine   engine
 	changed  chan struct{}
 }
@@ -66,7 +68,7 @@ type MachineStatus struct {
 }
 
 func newDaemon(c Config) *Daemon {
-	d := &Daemon{cfg: c, seen: map[string]time.Time{}, changed: make(chan struct{})}
+	d := &Daemon{cfg: c, seen: map[string]time.Time{}, started: time.Now(), changed: make(chan struct{})}
 	load(in("machines.json"), &d.machines)
 	for _, m := range d.machines {
 		m.gone = make(chan struct{})
@@ -131,12 +133,15 @@ func (d *Daemon) up(m *Machine) error {
 	if why != "" {
 		return errors.New(why)
 	}
+	if c.Until > 0 && time.Now().Unix() > c.Until {
+		return errors.New("the time is over")
+	}
 	if on {
 		return nil
 	}
-	cpus, mem := m.CPUs, m.Mem
+	cpus, mem, disk := m.CPUs, m.Mem, max(1, c.Disk/max(1, c.boxes()))
 	if m.Main {
-		cpus, mem = c.CPUs, c.Mem
+		cpus, mem, disk = c.CPUs, c.Mem, c.Disk
 	}
 	e := d.engine
 	// What the owner lends: the value is in the environment of the VM's process on this side, the machine gets a placeholder.
@@ -150,8 +155,8 @@ func (d *Daemon) up(m *Machine) error {
 		}
 	}
 	if !m.Made {
-		// The denied address is public, but inside Azure it is the service of the host.
-		a := []string{"machine", "create", "--name", m.Name, "--from", in("base.smolmachine"), "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem), "--storage", strconv.Itoa(c.Disk), "--block-private", "--deny-cidr", "168.63.129.16/32", "-p", fmt.Sprintf("127.0.0.1:%d:22", m.Port), "-e", "TABBOX_PUB=" + c.Pub}
+		// The denied address is public, but inside Azure it is the service of the host. IPv6: the other devices of a home have public addresses.
+		a := []string{"machine", "create", "--name", m.Name, "--from", in("base.smolmachine"), "--cpus", strconv.Itoa(cpus), "--mem", strconv.Itoa(mem), "--storage", strconv.Itoa(disk), "--block-private", "--deny-cidr", "168.63.129.16/32", "--deny-cidr", "::/0", "-p", fmt.Sprintf("127.0.0.1:%d:22", m.Port), "-e", "TABBOX_PUB=" + c.Pub}
 		a = append(append(append(a, gpu(c.GPU)...), creds...), "--", "sh", "-c", boot)
 		if _, err := e.run(env, a...); err != nil {
 			return err
@@ -266,25 +271,34 @@ func (d *Daemon) remove(m *Machine) {
 	}
 }
 
-// box makes a new machine for one job.
+// boxes is how many boxes fit: each one needs a CPU.
+func (c Config) boxes() int { return min(c.Boxes, c.CPUs) }
+
+// box makes a new machine for one job. All boxes together get what the main machine gets, so the worst case is twice the limit, as join says.
 func (d *Daemon) box(cpus, mem int, life time.Duration) (*Machine, error) {
 	c := d.config()
-	used, boxes := 0, 0
-	for _, m := range d.list() {
-		if !m.Main {
-			boxes++
-			used += m.Mem
+	m, err := func() (*Machine, error) {
+		d.boxes.Lock()
+		defer d.boxes.Unlock()
+		usedMem, usedCPUs, boxes := 0, 0, 0
+		for _, m := range d.list() {
+			if !m.Main {
+				boxes++
+				usedMem += m.Mem
+				usedCPUs += m.CPUs
+			}
 		}
-	}
-	if boxes >= c.Boxes {
-		return nil, fmt.Errorf("this computer allows %d boxes at the same time", c.Boxes)
-	}
-	cpus, mem = min(max(1, cpus), c.CPUs), max(512, mem)
-	// ponytail: the main machine does not count, so the worst case is twice the limit. Count it if somebody runs out.
-	if used+mem > c.Mem {
-		return nil, fmt.Errorf("%d MB of memory left for boxes here", c.Mem-used)
-	}
-	m, err := d.add("box-"+random(8), false, cpus, mem, time.Now().Add(life).Unix())
+		if boxes >= c.boxes() {
+			return nil, fmt.Errorf("this computer allows %d boxes at the same time", c.boxes())
+		}
+		mem = max(512, mem)
+		if mem > c.Mem-usedMem {
+			return nil, fmt.Errorf("%d MB of memory left for boxes here", max(0, c.Mem-usedMem))
+		}
+		// One CPU stays for each box that can still come.
+		cpus = max(1, min(cpus, c.CPUs-usedCPUs-(c.boxes()-boxes-1)))
+		return d.add("box-"+random(8), false, cpus, mem, time.Now().Add(life).Unix())
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +399,12 @@ func daemon(c Config) error {
 				// Only what a running machine cannot take over is a reason to turn it off: it can have a quiet job.
 				if old.CPUs != n.CPUs || old.Mem != n.Mem || old.GPU != n.GPU || !slices.Equal(old.Lend, n.Lend) {
 					d.restartIdle()
+				}
+				// A key that is not lent any more must stop to work now, also in a machine that is busy.
+				for _, m := range d.list() {
+					if slices.ContainsFunc(m.Lent, func(l Lend) bool { return !slices.Contains(n.Lend, l) }) {
+						d.down(m)
+					}
 				}
 			}
 		}

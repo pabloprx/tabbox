@@ -36,7 +36,7 @@ func stepBack() {
 }
 
 func freeze(pid int, on bool) {
-	if pid <= 4 {
+	if !ours(pid) {
 		return
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_SUSPEND_RESUME, false, uint32(pid))
@@ -49,6 +49,19 @@ func freeze(pid int, on bool) {
 		f = "NtSuspendProcess"
 	}
 	ntdll.NewProc(f).Call(uintptr(h))
+}
+func program(pid int) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	b := make([]uint16, 1024)
+	n := uint32(len(b))
+	if windows.QueryFullProcessImageName(h, 0, &b[0], &n) != nil {
+		return ""
+	}
+	return windows.UTF16ToString(b[:n])
 }
 func alive(pid int) bool {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
@@ -95,13 +108,17 @@ func gpu(on bool) []string {
 }
 
 // ready says what is missing on this computer.
-func ready() error {
+func freeGB() int {
 	var free uint64
 	os.MkdirAll(home(), 0o700)
 	p, _ := windows.UTF16PtrFromString(home())
-	if windows.GetDiskFreeSpaceEx(p, &free, nil, nil) == nil && free < 8<<30 {
-		return errors.New("this needs 8 GB of free disk")
+	if windows.GetDiskFreeSpaceEx(p, &free, nil, nil) != nil {
+		return 1 << 20
 	}
+	return int(free >> 30)
+}
+
+func ready() error {
 	// WHvGetCapability(HypervisorPresent)
 	whp := windows.NewLazySystemDLL("WinHvPlatform.dll")
 	var present, size uint32

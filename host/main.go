@@ -205,6 +205,14 @@ func (c *Config) apply(opts []string) error {
 	return nil
 }
 
+// more says what the boxes add.
+func (c *Config) more() string {
+	if c.boxes() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("For single jobs they can make up to %d more machines at the same time (boxes=0: none).\nTogether those can use the same amount again.\n\n", c.boxes())
+}
+
 func (c *Config) String() string {
 	s := fmt.Sprintf("%d of %d CPUs, up to %.1f of %.1f GB of memory, %d GB of disk", c.CPUs, runtime.NumCPU(), float64(c.Mem)/1024, float64(totalMemory())/1024, c.Disk)
 	if c.GPU {
@@ -306,19 +314,22 @@ func main() {
 }
 
 func join(link string, opts []string) {
-	c := Config{CPUs: max(1, min(8, runtime.NumCPU()/2)), Mem: max(1024, min(8192, totalMemory()/4)), Disk: 20, Boxes: 4, Idle: 600}
+	c := Config{CPUs: max(1, min(8, runtime.NumCPU()/2)), Mem: max(1024, min(8192, totalMemory()/4)), Disk: max(5, min(20, freeGB()/4)), Boxes: 4, Idle: 600}
 	check(parseLink(link, &c))
 	yes := slices.Contains(opts, "-y")
 	opts = slices.DeleteFunc(opts, func(o string) bool { return o == "-y" })
 	check(c.apply(opts))
+	if freeGB() < 10 {
+		check(errors.New("this needs 10 GB of free disk"))
+	}
 	check(ready())
 	fmt.Printf(`
 The owner of this link wants to use a part of this computer:
   %s
 
-They get a Linux machine of their own. They cannot see your files, your programs or your network.
+%sThey get a Linux machine of their own. They cannot see your files, your programs or your network.
 It uses your internet connection. It is off while they do not use it, and it steps back when you need the computer.
-`, c.String())
+`, c.String(), c.more())
 	if !yes {
 		answer, err := ask("\nPress Enter to share, or type changes (for example: cpus=2 for=20h when=idle). Ctrl+C: no.\n> ")
 		check(err)

@@ -26,7 +26,7 @@ func tarPath() string { return "tar" }
 func stepBack() { syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10) }
 
 func freeze(pid int, on bool) {
-	if pid <= 1 {
+	if !ours(pid) {
 		return
 	}
 	s := syscall.SIGCONT
@@ -34,6 +34,14 @@ func freeze(pid int, on bool) {
 		s = syscall.SIGSTOP
 	}
 	syscall.Kill(pid, s)
+}
+func program(pid int) string {
+	if runtime.GOOS == "linux" {
+		s, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		return s
+	}
+	s, _ := quiet("/bin/ps", "-o", "comm=", "-p", strconv.Itoa(pid))
+	return s
 }
 func alive(pid int) bool { return pid > 1 && syscall.Kill(pid, 0) == nil }
 
@@ -77,10 +85,11 @@ func userIdle() time.Duration {
 		}
 		return 0
 	}
-	if o, err := quiet("loginctl", "show", "-p", "IdleHint", "--value"); err == nil && strings.TrimSpace(o) == "no" {
-		return 0
+	// Unknown means in use: the owner asked us to stay away.
+	if o, err := quiet("loginctl", "show-user", strconv.Itoa(os.Getuid()), "-p", "IdleHint", "--value"); err == nil && strings.TrimSpace(o) == "yes" {
+		return time.Hour
 	}
-	return time.Hour
+	return 0
 }
 
 func gpu(on bool) []string {
@@ -93,13 +102,17 @@ func gpu(on bool) []string {
 	return []string{"--gpu"}
 }
 
-// ready says what is missing on this computer.
-func ready() error {
+func freeGB() int {
 	var s unix.Statfs_t
 	os.MkdirAll(home(), 0o700)
-	if unix.Statfs(home(), &s) == nil && uint64(s.Bavail)*uint64(s.Bsize) < 8<<30 {
-		return fmt.Errorf("this needs 8 GB of free disk")
+	if unix.Statfs(home(), &s) != nil {
+		return 1 << 20
 	}
+	return int(uint64(s.Bavail) * uint64(s.Bsize) >> 30)
+}
+
+// ready says what is missing on this computer.
+func ready() error {
 	if runtime.GOOS == "darwin" {
 		if runtime.GOARCH != "arm64" {
 			return fmt.Errorf("this needs a Mac with Apple silicon. Open the link in a browser instead")

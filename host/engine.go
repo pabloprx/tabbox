@@ -135,7 +135,7 @@ func (e engine) start(env []string, name string) error {
 		if err == nil || !stuck {
 			return err
 		}
-		if pid := e.pid(name); pid > 0 {
+		if pid := e.pid(name); ours(pid) {
 			if p, err := os.FindProcess(pid); err == nil {
 				p.Kill()
 			}
@@ -240,6 +240,9 @@ mkdir -p /root/.ssh /run/sshd
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -C '' -f /etc/ssh/ssh_host_ed25519_key
 env | grep -vE '^(PATH|HOME|PWD|OLDPWD|SHLVL|_|HOSTNAME|TERM|TABBOX_PUB)=' > /root/.ssh/environment || true
 exec /usr/sbin/sshd -D -h /etc/ssh/ssh_host_ed25519_key -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password -o UsePAM=no -o PermitUserEnvironment=yes -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256 -o UseDNS=no -o MaxSessions=64 -o MaxStartups=64 -o PerSourcePenalties=no`
+
+// ours: is it still smolvm? The system gives the number of a process that ended to another program.
+func ours(pid int) bool { return pid > 4 && strings.Contains(program(pid), "smolvm") }
 
 type vmStatus struct {
 	PID int `json:"pid"`

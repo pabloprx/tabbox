@@ -1,7 +1,6 @@
 // tabbox server: static page + one Durable Object per box that joins `ssh` clients to the tab that runs it.
 // Linux never runs here. The relay only sees SSH ciphertext: the keys live in the tab and in the client.
 import { DurableObject } from "cloudflare:workers";
-import { renderUnicodeCompact } from "uqr";
 import { wisp } from "./wisp.ts";
 
 interface Env {
@@ -186,6 +185,7 @@ command -v node >/dev/null || { echo "tabbox needs Node 22 or later"; exit 1; }
 node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' || { echo "tabbox needs Node 22 or later"; exit 1; }
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 curl -fsSL ${origin}/tab-ssh.mjs -o ~/.ssh/tab-ssh.mjs
+curl -fsSL ${origin}/tabbox-qr.mjs -o ~/.ssh/tabbox-qr.mjs
 chmod +x ~/.ssh/tab-ssh.mjs
 run="node ~/.ssh/tab-ssh.mjs"
 if [ -d ~/.local/bin ]; then ln -sf ~/.ssh/tab-ssh.mjs ~/.local/bin/tabbox; run=tabbox; fi
@@ -230,10 +230,6 @@ export default {
     const guests = env.OPEN === "1";
     const access = url.pathname.match(/^\/access\/([a-z0-9]*)$/);
     if (access) return text(allowed(access[1]) ? "all" : guests ? "packages" : "", allowed(access[1]) || guests ? 200 : 403);
-    if (url.pathname === "/qr" && req.method === "POST") {
-      const s = await req.text();
-      return s.length > 600 ? text("Too long", 413) : text(renderUnicodeCompact(s, { border: 2 }));
-    }
     const pool = url.pathname.match(/^\/pool\/([a-z0-9]{20,40})(?:\/(join|watch))?$/);
     if (pool) {
       const stub = env.POOL.getByName(pool[1]);

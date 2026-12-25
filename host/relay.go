@@ -35,7 +35,7 @@ func (c Config) dial(ctx context.Context, path string, protocols ...string) (*we
 		Subprotocols: protocols,
 	})
 	if err == nil {
-		ws.SetReadLimit(8 << 20)
+		ws.SetReadLimit(256 << 10) // a client sends at most 64 KB at a time
 	}
 	return ws, err
 }
@@ -123,7 +123,7 @@ func (d *Daemon) relay(m *Machine) error {
 		id := binary.LittleEndian.Uint32(b)
 		mu.Lock()
 		p := clients[id]
-		if b[4] == OPEN && p == nil {
+		if b[4] == OPEN && p == nil && len(clients) < 32 {
 			p = newPipe(func(b []byte) error { return send(id, DATA, b) })
 			clients[id] = p
 			go func() {
@@ -157,7 +157,7 @@ type pipe struct {
 }
 
 func newPipe(send func([]byte) error) *pipe {
-	return &pipe{in: make(chan []byte, 1024), send: send, done: make(chan struct{})}
+	return &pipe{in: make(chan []byte, 64), send: send, done: make(chan struct{})}
 }
 func (p *pipe) put(b []byte) {
 	select {
@@ -228,54 +228,63 @@ func (d *Daemon) verify(line string) (*Order, error) {
 	return &o, nil
 }
 
-// serve handles one client. m is the machine it called at the relay, nil for a direct connection: that one must show a signed order first.
+// serve handles one client. It must show a signed order before anything starts. m is the machine it called at the relay, nil for a direct connection.
 func (d *Daemon) serve(c io.ReadWriteCloser, m *Machine) {
-	r := bufio.NewReaderSize(c, 32<<10)
+	late := time.AfterFunc(20*time.Second, func() { c.Close() })
+	defer late.Stop()
+	r := bufio.NewReaderSize(c, 4<<10)
 	if first, err := r.Peek(len(hello)); err != nil || string(first) != hello {
-		if m != nil && err == nil {
-			d.ssh(c, r, m)
-		}
 		return
 	}
 	line, err := r.ReadSlice('\n')
-	if err != nil {
+	if err != nil || !late.Stop() {
 		return
 	}
 	o, err := d.verify(string(line))
 	if err != nil {
 		if m != nil {
-			answer(c, nil, err)
+			d.answer(c, "", nil, err)
 		}
 		return
 	}
 	switch o.Do {
 	case "ssh":
 		if to := d.find(o.Name); to != nil {
-			mac := hmac.New(sha256.New, []byte(d.config().Secret))
-			mac.Write([]byte(o.Nonce))
-			fmt.Fprintf(c, "%s%s\n", hello, hex.EncodeToString(mac.Sum(nil)))
+			fmt.Fprintf(c, "%s%s\n", hello, d.proof(o.Nonce))
 			d.ssh(c, r, to)
 		}
 	case "box":
+		// The name is in the order, so the relay cannot give a copy of it to another computer.
+		if m == nil || o.Name != m.Name || o.At < d.started.UnixMilli() {
+			d.answer(c, "", nil, errors.New("not for this computer"))
+			return
+		}
 		b, err := d.box(o.CPUs, o.Mem, min(24*time.Hour, max(time.Minute, time.Duration(o.For)*time.Second)))
-		answer(c, b, err)
+		d.answer(c, o.Nonce, b, err)
 	case "rm":
 		b := d.find(o.Name)
 		if b == nil || b.Main {
-			answer(c, nil, errors.New("no box with this name here"))
+			d.answer(c, "", nil, errors.New("no box with this name here"))
 			return
 		}
-		answer(c, b, nil) // first: the client may have come through the connection of this box
+		d.answer(c, o.Nonce, b, nil) // first: the client may have come through the connection of this box
 		d.remove(b)
 	}
 }
 
-func answer(c io.Writer, m *Machine, err error) {
+// proof shows that an answer is from us: the relay does not know the secret of the link.
+func (d *Daemon) proof(what ...string) string {
+	mac := hmac.New(sha256.New, []byte(d.config().Secret))
+	mac.Write([]byte(strings.Join(what, "\n")))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (d *Daemon) answer(c io.Writer, nonce string, m *Machine, err error) {
 	a := map[string]string{}
 	if err != nil {
 		a["error"] = err.Error()
 	} else {
-		a["name"], a["hostkey"] = m.Name, m.HostKey
+		a["name"], a["hostkey"], a["proof"] = m.Name, m.HostKey, d.proof("answer", nonce, m.Name, m.HostKey)
 	}
 	b, _ := json.Marshal(a)
 	c.Write(append(b, '\n'))
@@ -391,7 +400,7 @@ func seal(secret, name, hostkey string, direct []string) (string, error) {
 	}
 	nonce := make([]byte, g.NonceSize())
 	rand.Read(nonce)
-	text, err := json.Marshal(map[string]any{"name": name, "hostkey": hostkey, "direct": direct})
+	text, err := json.Marshal(map[string]any{"name": name, "hostkey": hostkey, "direct": direct, "native": true})
 	return base64.StdEncoding.EncodeToString(g.Seal(nonce, nonce, text, nil)), err
 }
 
