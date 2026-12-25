@@ -50,7 +50,7 @@ try {
     return `${targets.length} targets`;
   });
   await step("it reaches the internet", async () => { assert.match(await sh(`${ssh} 'curl -sSI https://github.com | head -1; npm view is-odd version'`), /200[\s\S]*\d+\.\d+/); });
-  await step("no files of this computer in it", async () => { assert.equal(await sh(`${ssh} 'mount | grep -iE "virtiofs|9p|drvfs|fuse" | grep -v fusectl; ls -d /mnt/c /Users /host 2>/dev/null; true'`), ""); });
+  await step("no files of this computer in it", async () => { assert.equal(await sh(`${ssh} 'mount | grep -iE " type (virtiofs|9p|drvfs|fuse)" | grep -v fusectl; ls -d /mnt/c /Users /host 2>/dev/null; true'`), ""); });
   await step("another SSH key does not get in", async () => {
     const d = mkdtempSync(join(tmpdir(), "k")).replaceAll("\\", "/");
     await sh(`ssh-keygen -q -t ed25519 -N '' -f ${d}/k`);
